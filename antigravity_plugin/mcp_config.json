@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "blender-bridge": {
+      "command": "python",
+      "args": [
+        "-u",
+        "<USER_HOME>/.gemini/config/plugins/blender-bridge/mcp_server/server.py"
+      ],
+      "env": {
+        "BLENDER_BRIDGE_HOST": "127.0.0.1",
+        "BLENDER_BRIDGE_PORT": "9876"
+      }
+    }
+  }
+}

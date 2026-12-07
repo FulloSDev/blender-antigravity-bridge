@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build & temporary promo artifacts
+dist/
+blender_extension/antigravity_bridge/payload/
+blender_extension/antigravity_bridge/LICENSE
+store_assets/_tmp_*/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

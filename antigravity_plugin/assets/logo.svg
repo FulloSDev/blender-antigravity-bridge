@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
+  <!-- Isometric 3D cube -->
+  <polygon points="64,28 96,46 64,64 32,46" fill="url(#accent)"/>
+  <polygon points="32,46 64,64 64,98 32,80" fill="#1D4ED8" opacity="0.95"/>
+  <polygon points="96,46 64,64 64,98 96,80" fill="url(#cyan)"/>
+  <!-- Bridge spark / node dots -->
+  <circle cx="64" cy="64" r="6" fill="#FFFFFF"/>
+  <circle cx="64" cy="28" r="4" fill="#FED7AA"/>
+  <circle cx="32" cy="80" r="4" fill="#93C5FD"/>
+  <circle cx="96" cy="80" r="4" fill="#BAE6FD"/>
+</svg>

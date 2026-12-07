@@ -1,0 +1,13 @@
+{
+  "name": "blender-bridge",
+  "displayName": "Blender Bridge",
+  "description": "Live localhost bridge by FoS to inspect and control an open Blender session (4.2-5.3+) from Antigravity, including scene inspection, node graphs, bpy scripting, undo checkpoints, and viewport screenshots.",
+  "version": "0.1.0",
+  "author": "FoS",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Inspect my open Blender scene and summarize all objects, lights, and materials",
+    "Create a stylized studio lighting setup around my active object and take a viewport screenshot",
+    "Audit the Shader Nodes on my selected object and suggest improvements"
+  ]
+}

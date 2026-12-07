@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+
+id = "antigravity_bridge"
+version = "0.1.0"
+name = "Antigravity Bridge (FoS)"
+tagline = "Live local bridge between Blender 4.2-5.3+ and Antigravity"
+maintainer = "FoS"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+tags = ["Development", "System", "3D View"]
+
+[permissions]
+network = "Localhost TCP bridge (127.0.0.1) for Antigravity MCP"
+files = "Saves viewport screenshots and blend files on request"
