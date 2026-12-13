@@ -10,7 +10,7 @@ from typing import Any
 from blender_client import BlenderConnectionError, send_command
 
 SERVER_NAME = "blender-bridge"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [

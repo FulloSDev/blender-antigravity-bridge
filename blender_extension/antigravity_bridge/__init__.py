@@ -1,14 +1,16 @@
-"""Antigravity Bridge — Blender 4.2+ Extension."""
+"""Antigravity Bridge (FoS) — Blender 4.2-5.3+ Extension (MCP + Local AI)."""
 
 from __future__ import annotations
 
 import bpy
-from bpy.props import BoolProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from .bridge_server import BlenderBridgeServer
 from .handlers import dispatch_command
+from .local_ai import LocalAIAgent, PRESET_ENDPOINTS
 
 _SERVER: BlenderBridgeServer | None = None
+_LOCAL_AI: LocalAIAgent | None = None
 
 
 def get_server() -> BlenderBridgeServer:
@@ -16,6 +18,13 @@ def get_server() -> BlenderBridgeServer:
     if _SERVER is None:
         _SERVER = BlenderBridgeServer(dispatch_command)
     return _SERVER
+
+
+def get_local_ai() -> LocalAIAgent:
+    global _LOCAL_AI
+    if _LOCAL_AI is None:
+        _LOCAL_AI = LocalAIAgent(get_server().execute_on_main_thread)
+    return _LOCAL_AI
 
 
 def get_prefs(context: bpy.types.Context | None = None) -> "AntigravityBridgePreferences | None":
@@ -29,12 +38,21 @@ def get_prefs(context: bpy.types.Context | None = None) -> "AntigravityBridgePre
     return addon.preferences
 
 
+def _on_preset_update(self: "AntigravityBridgePreferences", _context: bpy.types.Context) -> None:
+    preset = PRESET_ENDPOINTS.get(self.local_ai_preset)
+    if preset and self.local_ai_preset != "CUSTOM":
+        self.local_ai_base_url = preset["base_url"]
+        if not self.local_ai_model:
+            self.local_ai_model = preset["default_model"]
+
+
 class AntigravityBridgePreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
+    # MCP Bridge settings
     port: IntProperty(
         name="Port",
-        description="Localhost TCP port for Antigravity MCP server",
+        description="Localhost TCP port for Antigravity / MCP server",
         default=9876,
         min=1024,
         max=65535,
@@ -42,19 +60,72 @@ class AntigravityBridgePreferences(bpy.types.AddonPreferences):
 
     auto_start: BoolProperty(
         name="Auto-Start on Blender Launch",
-        description="Automatically start the localhost bridge when Blender loads",
-        default=True,
+        description="Automatically start the localhost bridge when Blender loads (off by default for safety)",
+        default=False,
     )
 
     allow_python_execution: BoolProperty(
         name="Allow Python Execution",
-        description="Allow Antigravity to run Python (bpy) scripts inside Blender (turn off for read-only inspection)",
+        description="Allow AI (MCP or Local AI) to run Python (bpy) scripts inside Blender (turn off for read-only inspection)",
         default=True,
     )
 
     auto_undo_push: BoolProperty(
         name="Auto Undo Push",
-        description="Automatically create undo checkpoints before and after Antigravity edits",
+        description="Automatically create undo checkpoints before and after AI edits",
+        default=True,
+    )
+
+    # Local AI (Strata / Ollama / LM Studio / OpenAI-compatible) settings
+    local_ai_preset: EnumProperty(
+        name="Backend",
+        description="Select a local AI inference backend preset",
+        items=[
+            ("STRATA", "Strata (Qwen 4.0 / MoE)", "Local Strata server on http://127.0.0.1:8080/v1"),
+            ("OLLAMA", "Ollama", "Local Ollama server on http://127.0.0.1:11434/v1"),
+            ("LMSTUDIO", "LM Studio", "Local LM Studio server on http://127.0.0.1:1234/v1"),
+            ("CUSTOM", "Custom OpenAI-Compatible", "Any OpenAI-compatible /v1 endpoint"),
+        ],
+        default="STRATA",
+        update=_on_preset_update,
+    )
+
+    local_ai_base_url: StringProperty(
+        name="API URL",
+        description="OpenAI-compatible base URL (e.g. http://127.0.0.1:8080/v1 for Strata)",
+        default="http://127.0.0.1:8080/v1",
+    )
+
+    local_ai_model: StringProperty(
+        name="Model",
+        description="Model ID loaded in Strata/Ollama (leave blank to auto-detect from /v1/models)",
+        default="",
+    )
+
+    local_ai_api_key: StringProperty(
+        name="API Key",
+        description="Optional Bearer token (not needed for local Strata/Ollama)",
+        default="",
+        subtype="PASSWORD",
+    )
+
+    local_ai_temperature: FloatProperty(
+        name="Temperature",
+        description="Sampling temperature (lower = more accurate bpy code)",
+        default=0.2,
+        min=0.0,
+        max=1.5,
+    )
+
+    local_ai_include_scene: BoolProperty(
+        name="Attach Scene Context",
+        description="Automatically include a compact summary of the active scene in each prompt",
+        default=True,
+    )
+
+    local_ai_auto_run_code: BoolProperty(
+        name="Auto-Run Python Blocks",
+        description="If a local model returns a ```python``` block instead of tool_calls, run it automatically",
         default=True,
     )
 
@@ -66,11 +137,21 @@ class AntigravityBridgePreferences(bpy.types.AddonPreferences):
         layout.prop(self, "auto_undo_push")
 
         box = layout.box()
-        box.label(text="One-Click AI Client Setup (Antigravity / Gemini CLI / MCP)", icon="PLUGIN")
+        box.label(text="One-Click MCP Setup (Antigravity / Gemini CLI / Claude / Cursor)", icon="PLUGIN")
         row = box.row(align=True)
         row.scale_y = 1.25
         row.operator("antigravity.install_plugin", text="Install Antigravity Plugin (1-Click)", icon="IMPORT")
         row.operator("antigravity.copy_mcp_json", text="Copy MCP JSON", icon="COPYDOWN")
+
+        ai_box = layout.box()
+        ai_box.label(text="Local AI Defaults (Strata / Ollama / LM Studio)", icon="CONSOLE")
+        ai_box.prop(self, "local_ai_preset")
+        ai_box.prop(self, "local_ai_base_url")
+        ai_box.prop(self, "local_ai_model")
+        ai_box.prop(self, "local_ai_api_key")
+        ai_box.prop(self, "local_ai_temperature")
+        ai_box.prop(self, "local_ai_include_scene")
+        ai_box.prop(self, "local_ai_auto_run_code")
 
 
 def _delayed_auto_start() -> None:
@@ -85,6 +166,11 @@ from . import ui  # noqa: E402
 
 def register() -> None:
     bpy.utils.register_class(AntigravityBridgePreferences)
+    bpy.types.WindowManager.antigravity_local_prompt = StringProperty(
+        name="Prompt",
+        description="Instruction to send directly to your local AI (Strata / Qwen 4.0 / Ollama / LM Studio)",
+        default="",
+    )
     ui.register()
     if not bpy.app.background:
         bpy.app.timers.register(_delayed_auto_start, first_interval=0.5, persistent=False)
@@ -96,6 +182,10 @@ def unregister() -> None:
             bpy.app.timers.unregister(_delayed_auto_start)
     except Exception:
         pass
+    get_local_ai().cancel()
+    get_server().set_keep_timer_alive(False)
     get_server().stop()
     ui.unregister()
+    if hasattr(bpy.types.WindowManager, "antigravity_local_prompt"):
+        del bpy.types.WindowManager.antigravity_local_prompt
     bpy.utils.unregister_class(AntigravityBridgePreferences)

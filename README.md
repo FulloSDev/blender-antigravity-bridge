@@ -1,8 +1,10 @@
-# FoS Bridge for Blender & Antigravity / MCP (v0.1.0)
+# FoS Bridge for Blender — Antigravity, MCP & Local AI (v0.2.0)
 
-Live, zero-dependency **All-in-One** MCP extension by **FoS** connecting **Blender 4.2 - 5.3+** to **Google Antigravity**, **Gemini CLI**, and any local **MCP-compatible AI client** (Claude Desktop, Cursor, Windsurf, VS Code).
+Live, zero-dependency **All-in-One** extension by **FoS** connecting **Blender 4.2 - 5.3+** to:
+1. **Local AI directly inside Blender** — **Strata (Qwen 4.0 / MoE)**, **Ollama**, **LM Studio**, and any OpenAI-compatible `/v1` server (built-in chat panel in Blender's `N` sidebar with multi-step tool calling!).
+2. **External MCP AI Agents** — **Google Antigravity**, **Gemini CLI**, **Claude Desktop**, **Cursor**, **Windsurf**, and **VS Code**.
 
-> Independent community project by **FoS** (not affiliated with Google or the Blender Foundation). License: `GPL-3.0-or-later`.
+> Independent community project by **FoS** (not affiliated with Google, Strata, or the Blender Foundation). License: `GPL-3.0-or-later`.
 
 ---
 
@@ -11,24 +13,37 @@ Live, zero-dependency **All-in-One** MCP extension by **FoS** connecting **Blend
 1. Open **Blender** (4.2, 4.3, 4.4, 5.0, 5.1, 5.2, 5.3+).
 2. Go to **Edit > Preferences > Get Extensions**.
 3. Click the top-right dropdown (`v`) -> **Install from Disk...**.
-4. Select **`FoS_Antigravity_Bridge-0.1.0.zip`** directly (do **not** unzip it!).
-5. Press `N` in the 3D Viewport -> **Antigravity** tab (or open the extension's Preferences):
+4. Select **`FoS_Antigravity_Bridge-0.2.0.zip`** directly (do **not** unzip it!).
+5. Press `N` in the 3D Viewport -> **Antigravity** tab.
+
+### Mode A — Local AI Directly Inside Blender (Strata + Qwen 4.0 / Ollama / LM Studio)
+1. Start your local AI server — e.g. **Strata** running **Qwen 4.0** (`http://127.0.0.1:8080/v1`), **Ollama** (`http://127.0.0.1:11434/v1`), or **LM Studio** (`http://127.0.0.1:1234/v1`).
+2. In Blender's `N` sidebar -> **Local AI (Strata / Ollama)** panel:
+   - Choose your **Backend** preset (**Strata**, **Ollama**, **LM Studio**, or **Custom**).
+   - Click the **Refresh icon** next to *Model* to auto-detect your loaded model (e.g. `Qwen4-35B-A3B`).
+   - Type any prompt and click **Send to Local AI**!
+3. The local model automatically inspects the scene, calls Blender tools (`create_primitive`, `modify_object`, `execute_python`, `get_node_tree`, etc.), and self-corrects Python errors — all safely on Blender's main thread with automatic **Ctrl+Z** undo checkpoints.
+
+### Mode B — Google Antigravity, Gemini CLI & MCP Clients
+1. In the **Antigravity Bridge (FoS)** panel:
+   - Click **Start Bridge** (`127.0.0.1:9876`).
    - **For Google Antigravity**: click **Install Antigravity Plugin (1-Click)** — done!
    - **For Gemini CLI / Claude Desktop / Cursor / VS Code**: click **Copy MCP JSON** and paste it into your client's MCP settings file.
-6. Confirm the bridge shows `Connected: 127.0.0.1:9876` (or click **Start Bridge**).
 
 ---
 
 ## Key Features
 - **One Universal `.zip`**: Works directly with Blender's `Install from Disk...`, `extensions.blender.org`, Gumroad, and Superhive.
-- **Zero External Dependencies**: Pure Python 3 standard library — automatically falls back to Blender's own bundled Python if system Python is not installed.
-- **Safe & Undo-Friendly**: Localhost-only (`127.0.0.1`), automatic **Ctrl+Z** undo checkpoints, and one-click Read-Only mode (*Allow Python Execution* toggle).
-- **10 Built-in MCP Tools**: `blender_ping`, `blender_get_scene_info`, `blender_get_object_info`, `blender_get_node_tree` (Shader / Geometry Nodes / Compositor), `blender_create_primitive`, `blender_modify_object`, `blender_execute_python`, `blender_capture_viewport` (live PNG screenshots), `blender_undo`, `blender_save_blend`.
+- **Built-in Local AI Chat (NEW in v0.2.0)**: Talk to **Strata (Qwen 4.0)**, **Ollama**, or **LM Studio** directly inside Blender without any external client or `pip install`.
+- **Zero External Dependencies**: Pure Python 3 standard library — automatically falls back to Blender's bundled Python.
+- **Safe & Undo-Friendly**: Localhost-first, `auto_start = False` by default, automatic **Ctrl+Z** undo checkpoints, and one-click Read-Only mode (*Allow Python Execution* toggle) respected by both MCP and Local AI.
+- **10 Built-in Blender Tools**: `ping`, `get_scene_info`, `get_object_info`, `get_node_tree` (Shader / Geometry Nodes / Compositor), `create_primitive`, `modify_object`, `execute_python`, `capture_viewport` (live PNG screenshots for MCP), `undo_last`, `save_blend`.
 
 ---
 
 ## Compatibility
 - **Blender**: 4.2 or newer (tested live on Blender 5.1; forward-compatible with 5.2 and 5.3+).
 - **OS**: Windows, macOS, and Linux.
-- **AI Clients**: Google Antigravity, Gemini CLI (`~/.gemini/settings.json`), Claude Desktop, Cursor, Windsurf, VS Code / Cline.
+- **Local AI Engines**: Strata (`127.0.0.1:8080/v1`), Ollama (`127.0.0.1:11434/v1`), LM Studio (`127.0.0.1:1234/v1`), llama.cpp server, vLLM, or any OpenAI-compatible `/v1` API.
+- **MCP Clients**: Google Antigravity, Gemini CLI (`~/.gemini/settings.json`), Claude Desktop, Cursor, Windsurf, VS Code / Cline.
 - *Note: Cloud-only web/mobile chats (such as `gemini.google.com`) cannot connect to local MCP servers.*

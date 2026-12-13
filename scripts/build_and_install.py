@@ -8,7 +8,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent.parent
 EXT_SRC = ROOT / "blender_extension" / "antigravity_bridge"
 PAYLOAD_DIR = EXT_SRC / "payload"

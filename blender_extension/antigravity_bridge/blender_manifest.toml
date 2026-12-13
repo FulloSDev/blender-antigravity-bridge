@@ -1,11 +1,16 @@
 schema_version = "1.0.0"
 
 id = "antigravity_bridge"
-version = "0.1.0"
+version = "0.2.0"
 name = "Antigravity Bridge (FoS)"
-tagline = "Live local bridge between Blender 4.2-5.3+ and Antigravity"
+tagline = "Live MCP and Local AI bridge for Antigravity, Strata and Ollama"
 maintainer = "FoS"
 type = "add-on"
+
+website = "https://github.com/FulloSDev/blender-antigravity-bridge"
+copyright = [
+  "2026 FoS",
+]
 
 blender_version_min = "4.2.0"
 
@@ -16,5 +21,5 @@ license = [
 tags = ["Development", "System", "3D View"]
 
 [permissions]
-network = "Localhost TCP bridge (127.0.0.1) for Antigravity MCP"
+network = "Localhost MCP bridge and local AI API (Strata/Ollama)"
 files = "Saves viewport screenshots and blend files on request"

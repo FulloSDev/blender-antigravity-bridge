@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import textwrap
+
 import bpy
 
-from . import get_prefs, get_server, installer
+from . import get_local_ai, get_prefs, get_server, installer
 
 
 class ANTIGRAVITY_OT_start_bridge(bpy.types.Operator):
@@ -74,6 +76,100 @@ class ANTIGRAVITY_OT_copy_mcp_json(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANTIGRAVITY_OT_local_ai_fetch_models(bpy.types.Operator):
+    bl_idname = "antigravity.local_ai_fetch_models"
+    bl_label = "Detect Model"
+    bl_description = "Query /v1/models on Strata / Ollama / LM Studio and auto-fill the loaded model"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        prefs = get_prefs(context)
+        if prefs is None:
+            return {"CANCELLED"}
+        agent = get_local_ai()
+
+        def _apply_first_model(models: list[str]) -> None:
+            if not models:
+                return
+
+            def _set_on_main() -> None:
+                p = get_prefs()
+                if p is not None:
+                    p.local_ai_model = models[0]
+                return None
+
+            try:
+                bpy.app.timers.register(_set_on_main, first_interval=0.01)
+            except Exception:
+                pass
+
+        agent.refresh_models_async(
+            prefs.local_ai_base_url,
+            api_key=prefs.local_ai_api_key,
+            on_found=_apply_first_model,
+        )
+        return {"FINISHED"}
+
+
+class ANTIGRAVITY_OT_local_ai_send(bpy.types.Operator):
+    bl_idname = "antigravity.local_ai_send"
+    bl_label = "Send to Local AI"
+    bl_description = "Send your prompt to Strata / Ollama / LM Studio and execute Blender tools safely"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        prefs = get_prefs(context)
+        if prefs is None:
+            self.report({"ERROR"}, "Extension preferences unavailable.")
+            return {"CANCELLED"}
+
+        prompt = getattr(context.window_manager, "antigravity_local_prompt", "").strip()
+        if not prompt:
+            self.report({"WARNING"}, "Enter a prompt first.")
+            return {"CANCELLED"}
+
+        # Ensure Blender's main-thread pump timer stays active while the Local AI worker runs
+        srv = get_server()
+        srv.set_keep_timer_alive(True)
+        srv.ensure_pump_timer()
+
+        agent = get_local_ai()
+        ok, msg = agent.send_prompt(
+            prompt,
+            base_url=prefs.local_ai_base_url,
+            model=prefs.local_ai_model,
+            api_key=prefs.local_ai_api_key,
+            temperature=prefs.local_ai_temperature,
+            include_scene_context=prefs.local_ai_include_scene,
+            auto_run_code_blocks=prefs.local_ai_auto_run_code,
+            on_done=lambda: srv.set_keep_timer_alive(False),
+        )
+        if ok:
+            context.window_manager.antigravity_local_prompt = ""
+        else:
+            srv.set_keep_timer_alive(False)
+            self.report({"WARNING"}, msg)
+        return {"FINISHED"}
+
+
+class ANTIGRAVITY_OT_local_ai_cancel(bpy.types.Operator):
+    bl_idname = "antigravity.local_ai_cancel"
+    bl_label = "Stop"
+    bl_description = "Cancel the current Local AI request"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        get_local_ai().cancel()
+        return {"FINISHED"}
+
+
+class ANTIGRAVITY_OT_local_ai_clear(bpy.types.Operator):
+    bl_idname = "antigravity.local_ai_clear"
+    bl_label = "Clear Chat"
+    bl_description = "Clear Local AI conversation history"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        get_local_ai().clear_chat()
+        return {"FINISHED"}
+
+
 class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
     bl_label = "Antigravity Bridge (FoS)"
     bl_idname = "ANTIGRAVITY_PT_main_panel"
@@ -90,9 +186,9 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
         status_box = layout.box()
         row = status_box.row(align=True)
         if server.is_running:
-            row.label(text=f"Connected: {server.host}:{server.port}", icon="LINKED")
+            row.label(text=f"MCP Connected: {server.host}:{server.port}", icon="LINKED")
         else:
-            row.label(text="Status: Stopped", icon="UNLINKED")
+            row.label(text="MCP Bridge: Stopped", icon="UNLINKED")
 
         if server.last_error:
             err_row = status_box.row()
@@ -100,7 +196,7 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
             err_row.label(text=server.last_error[:64], icon="ERROR")
 
         ctrl_row = status_box.row(align=True)
-        ctrl_row.scale_y = 1.3
+        ctrl_row.scale_y = 1.25
         if server.is_running:
             ctrl_row.operator("antigravity.stop_bridge", text="Stop Bridge", icon="PAUSE")
         else:
@@ -108,7 +204,7 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
 
         # One-Click AI Client Setup box
         setup_box = layout.box()
-        setup_box.label(text="AI Client Setup", icon="PLUGIN")
+        setup_box.label(text="MCP Client Setup", icon="PLUGIN")
         installed = installer.is_plugin_installed()
         status_row = setup_box.row()
         status_row.label(
@@ -116,7 +212,7 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
             icon="CHECKMARK" if installed else "INFO",
         )
         btn_install = setup_box.row()
-        btn_install.scale_y = 1.15
+        btn_install.scale_y = 1.1
         btn_install.operator(
             "antigravity.install_plugin",
             text="Reinstall / Update Plugin" if installed else "Install Antigravity Plugin (1-Click)",
@@ -131,7 +227,7 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
         # Settings
         if prefs is not None:
             cfg_box = layout.box()
-            cfg_box.label(text="Settings", icon="PREFERENCES")
+            cfg_box.label(text="Safety & Settings", icon="PREFERENCES")
             port_row = cfg_box.row()
             port_row.enabled = not server.is_running
             port_row.prop(prefs, "port")
@@ -145,7 +241,7 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
         header.label(text="Recent Activity", icon="TEXT")
         header.operator("antigravity.clear_log", text="", icon="TRASH")
 
-        entries = server.logs[:8]
+        entries = server.logs[:6]
         if not entries:
             log_box.label(text="No commands received yet.", icon="INFO")
         else:
@@ -158,13 +254,88 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
                 )
 
 
+class ANTIGRAVITY_PT_local_ai_panel(bpy.types.Panel):
+    bl_label = "Local AI (Strata / Ollama)"
+    bl_idname = "ANTIGRAVITY_PT_local_ai_panel"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Antigravity"
+
+    def draw(self, context: bpy.types.Context) -> None:
+        layout = self.layout
+        prefs = get_prefs(context)
+        agent = get_local_ai()
+
+        if prefs is None:
+            layout.label(text="Preferences unavailable.", icon="ERROR")
+            return
+
+        # Connection settings
+        conn_box = layout.box()
+        conn_box.prop(prefs, "local_ai_preset", text="Backend")
+        conn_box.prop(prefs, "local_ai_base_url", text="URL")
+        model_row = conn_box.row(align=True)
+        model_row.prop(prefs, "local_ai_model", text="Model")
+        model_row.operator("antigravity.local_ai_fetch_models", text="", icon="FILE_REFRESH")
+
+        # Prompt input + Send / Stop
+        prompt_box = layout.box()
+        prompt_box.prop(context.window_manager, "antigravity_local_prompt", text="")
+        act_row = prompt_box.row(align=True)
+        act_row.scale_y = 1.25
+        if agent.is_busy:
+            act_row.operator("antigravity.local_ai_cancel", text="Stop", icon="CANCEL")
+        else:
+            act_row.operator("antigravity.local_ai_send", text="Send to Local AI", icon="PLAY")
+        act_row.operator("antigravity.local_ai_clear", text="", icon="TRASH")
+
+        # Status & errors
+        st_row = prompt_box.row()
+        st_row.label(text=agent.status[:54], icon="TIME" if agent.is_busy else "INFO")
+        if agent.last_error:
+            err_row = prompt_box.row()
+            err_row.alert = True
+            err_row.label(text=agent.last_error[:54], icon="ERROR")
+
+        # Chat history (last 5 entries, cleanly wrapped)
+        history = agent.history[-5:]
+        if history:
+            hist_box = layout.box()
+            hist_box.label(text="Conversation", icon="OUTLINER_OB_FONT")
+            for msg in history:
+                col = hist_box.column(align=True)
+                if msg.role == "user":
+                    prefix, icon = "You", "USER"
+                elif msg.role == "tool":
+                    prefix, icon = "Tool", "TOOL_SETTINGS"
+                elif msg.role == "error":
+                    prefix, icon = "Error", "ERROR"
+                else:
+                    prefix, icon = "AI", "LIGHT"
+
+                wrapped = textwrap.wrap(msg.text, width=38) or [""]
+                first_row = col.row()
+                if msg.role == "error":
+                    first_row.alert = True
+                first_row.label(text=f"{prefix}: {wrapped[0]}", icon=icon)
+                for line in wrapped[1:4]:
+                    col.label(text=f"   {line}")
+                if len(wrapped) > 4:
+                    col.label(text="   ...")
+
+
 CLASSES = (
     ANTIGRAVITY_OT_start_bridge,
     ANTIGRAVITY_OT_stop_bridge,
     ANTIGRAVITY_OT_clear_log,
     ANTIGRAVITY_OT_install_plugin,
     ANTIGRAVITY_OT_copy_mcp_json,
+    ANTIGRAVITY_OT_local_ai_fetch_models,
+    ANTIGRAVITY_OT_local_ai_send,
+    ANTIGRAVITY_OT_local_ai_cancel,
+    ANTIGRAVITY_OT_local_ai_clear,
     ANTIGRAVITY_PT_main_panel,
+    ANTIGRAVITY_PT_local_ai_panel,
 )
 
 

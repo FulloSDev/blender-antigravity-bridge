@@ -233,17 +233,40 @@ class BlenderBridgeServer:
                 ),
             }
 
+    def execute_on_main_thread(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Safely dispatch any bridge action onto Blender's main thread (used by Local AI worker)."""
+        self._ensure_timer_registered()
+        request = {"action": action, "params": params or {}}
+        resp_q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        self._request_queue.put((request, resp_q))
+        try:
+            return resp_q.get(timeout=MAIN_THREAD_TIMEOUT)
+        except queue.Empty:
+            return {
+                "ok": False,
+                "error": "Timed out waiting for Blender main thread.",
+            }
+
+    def ensure_pump_timer(self) -> None:
+        """Ensure the main-thread timer is registered (must be called from Blender's main thread)."""
+        self._ensure_timer_registered()
+
     @staticmethod
     def _send_json(conn: socket.socket, payload: dict[str, Any]) -> None:
         encoded = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
         conn.sendall(encoded)
 
     def _timer_callback(self) -> float | None:
-        if self._stop_event.is_set():
+        if self._stop_event.is_set() and self._request_queue.empty() and not getattr(self, "_keep_timer_alive", False):
             self._timer_registered = False
             return None
         self.pump_once()
         return TIMER_INTERVAL_SEC
+
+    def set_keep_timer_alive(self, keep: bool) -> None:
+        self._keep_timer_alive = bool(keep)
+        if keep:
+            self._ensure_timer_registered()
 
     def pump_once(self) -> int:
         """Process all currently queued requests on Blender's main thread. Returns count processed."""

@@ -8,21 +8,27 @@ Ready-to-paste product copy for **Gumroad**, **Superhive (Blender Market)**, **I
 ## ENGLISH VERSION (Gumroad / Superhive / Itch.io)
 
 ### Product Title
-**FoS Bridge for Blender & Antigravity / MCP (Live AI Extension)**
+**FoS Bridge for Blender — Antigravity, MCP & Local AI (Strata / Qwen 4.0 / Ollama)**
 
 ### Short Tagline / Subtitle
-Control your live Blender 4.2 – 5.3+ session from Google Antigravity, Gemini CLI, or any local MCP client (Claude Desktop, Cursor, VS Code) — zero dependencies, automatic Ctrl+Z undo, and live viewport screenshots.
+Control Blender 4.2 – 5.3+ from Google Antigravity, Gemini CLI, Claude/Cursor (MCP) OR chat directly inside Blender with local AI models like Qwen 4.0 via Strata, Ollama & LM Studio — zero dependencies & auto Ctrl+Z.
 
 ### Pricing Suggestion
-- **Gumroad (v0.1.0 launch)**: Pay What You Want — **`$0+`** (Suggested price: **`$5`** or **`$7`**)
-- **Superhive (optional paid tier)**: **`$9`** (bundled with 1-click installers & priority updates)
+- **Gumroad (v0.2.0)**: Pay What You Want — **`$0+`** (Suggested price: **`$5`** or **`$7`**)
+- **Superhive (optional paid tier)**: **`$9`** (bundled with 1-click setup & local AI panel)
 
 ### Tags / Keywords
-`blender`, `blender 5`, `blender extension`, `antigravity`, `gemini`, `gemini cli`, `mcp`, `claude`, `cursor`, `ai`, `automation`, `python`, `bpy`, `3d modeling`, `archviz`, `workflow`
+`blender`, `blender 5`, `blender extension`, `antigravity`, `gemini`, `gemini cli`, `strata`, `qwen`, `qwen 4`, `ollama`, `lm studio`, `local ai`, `mcp`, `claude`, `cursor`, `ai`, `automation`, `python`, `bpy`, `3d modeling`, `archviz`
 
 ### Product Description (Markdown)
 
-Connect **Blender (4.2 – 5.3+)** directly to **Google Antigravity**, **Gemini CLI**, or any local **MCP client** (Claude Desktop, Cursor, Windsurf, VS Code) with a fast, local, zero-dependency bridge.
+Connect **Blender (4.2 – 5.3+)** to **both external MCP AI agents** (Google Antigravity, Gemini CLI, Claude Desktop, Cursor, VS Code) **and 100% offline Local AI models directly inside Blender** (**Strata + Qwen 4.0**, **Ollama**, **LM Studio**, or any OpenAI-compatible server) — with zero external dependencies.
+
+#### NEW in v0.2.0 — Built-in Local AI Panel (Strata / Qwen 4.0 / Ollama / LM Studio)
+- **Chat directly inside Blender's `N` sidebar** — no external client required!
+- **1-Click Backend Presets**: **Strata** (`127.0.0.1:8080/v1`), **Ollama** (`127.0.0.1:11434/v1`), **LM Studio** (`127.0.0.1:1234/v1`), or Custom OpenAI-compatible endpoint.
+- **Auto Model Detection**: Click refresh to automatically detect your loaded model (e.g. `Qwen4-35B-A3B`) from `/v1/models`.
+- **Full Tool-Calling Agent Loop + Auto Python Recovery**: Your local model inspects the scene, builds/modifies geometry, writes `bpy`/`bmesh` scripts, and automatically fixes tracebacks — safely on Blender's main thread with automatic **Ctrl+Z** undo checkpoints.
 
 Instead of copying and pasting Python scripts back and forth, describe what you want in Antigravity and watch Blender inspect your scene, build geometry, edit materials and node trees, adjust lighting, and visually verify the result with automatic viewport captures.
 
@@ -50,7 +56,7 @@ Instead of copying and pasting Python scripts back and forth, describe what you 
 10. `blender_save_blend` — Save or Save As `.blend`
 
 #### What's Inside the Download
-- **`FoS_Antigravity_Bridge-0.1.0.zip`** — Single universal Blender 4.2–5.3+ Extension package with built-in Antigravity plugin, pure-Python MCP server, 1-click installer button, and MCP JSON copier. Install it directly in Blender (`Edit > Preferences > Get Extensions > Install from Disk...`).
+- **`FoS_Antigravity_Bridge-0.2.0.zip`** — Single universal Blender 4.2–5.3+ Extension package with built-in Local AI chat panel (Strata / Qwen 4.0 / Ollama / LM Studio), Antigravity plugin, pure-Python MCP server, 1-click installer button, and MCP JSON copier. Install it directly in Blender (`Edit > Preferences > Get Extensions > Install from Disk...`).
 
 #### Requirements & Supported Clients
 - **Blender** 4.2 or newer (tested live on Blender 5.1; forward-compatible with 5.2 and 5.3+)

@@ -198,7 +198,7 @@ srv.stop()
             res = client.call_tool("blender_ping")
             assert not res["isError"], res
             ping_data = json.loads(res["content"][0]["text"])
-            assert ping_data["bridge_version"] == "0.1.0"
+            assert ping_data["bridge_version"] == "0.2.0"
             print(f"  -> ping OK: Blender {ping_data['blender_version_string']} (engines={ping_data['available_render_engines']})")
 
             # 2. Scene info
