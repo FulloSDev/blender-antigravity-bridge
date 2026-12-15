@@ -1,0 +1,87 @@
+name: CI & Auto Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag to publish/update a GitHub Release (e.g. v0.3.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build All-in-One Extension ZIP & verify version/SHA-256 parity
+        run: python scripts/build_and_install.py --no-install
+
+      - name: Run unit & protocol test suite
+        run: python tests/test_unit_and_protocol.py
+
+      - name: Upload built ZIP artifact (ubuntu-latest)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-extension-zip
+          path: dist/FoS_Antigravity_Bridge-*.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built ZIP artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: blender-extension-zip
+          path: dist
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: python
+        run: |
+          import os, re
+          from pathlib import Path
+
+          tag = "${{ inputs.tag }}" or os.environ.get("GITHUB_REF_NAME", "")
+          ver = tag.lstrip("v")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8") if Path("CHANGELOG.md").exists() else ""
+          pattern = rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          body = m.group(1).strip() if m else f"Release {tag} of FoS Bridge for Blender & Antigravity / MCP."
+          Path("release_notes.md").write_text(body + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.notes.outputs.tag }}
+          name: FoS Bridge ${{ steps.notes.outputs.tag }} (Blender 4.2 - 5.3+)
+          body_path: release_notes.md
+          files: dist/FoS_Antigravity_Bridge-*.zip
+          generate_release_notes: false

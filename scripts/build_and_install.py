@@ -215,9 +215,11 @@ def install_antigravity_plugin() -> Path:
 
 
 def main() -> None:
+    no_install = "--no-install" in sys.argv
     version = load_single_source_version()
     build_all_in_one_extension(version)
-    install_antigravity_plugin()
+    if not no_install:
+        install_antigravity_plugin()
 
 
 if __name__ == "__main__":
