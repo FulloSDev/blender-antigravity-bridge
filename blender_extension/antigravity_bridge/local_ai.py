@@ -287,12 +287,13 @@ class LocalAIAgent:
 
     def cancel(self) -> None:
         """Immediately interrupt active HTTP stream/request and cancel queued Blender work."""
-        self._cancel_event.set()
         with self._lock:
+            self._cancel_event.set()
             conn = self._active_conn
             sock = self._active_sock
             req_id = self._active_blender_req_id
-            self._status = "Cancelling..."
+            if self.is_busy and self._status != "Cancelled":
+                self._status = "Cancelling..."
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -490,6 +491,8 @@ class LocalAIAgent:
                 raw_line = resp.readline()
             except socket.timeout:
                 continue
+            if self._cancel_event.is_set():
+                raise CancelledError("Cancelled.")
             if not raw_line:
                 break
             line = raw_line.decode("utf-8", errors="replace").strip()

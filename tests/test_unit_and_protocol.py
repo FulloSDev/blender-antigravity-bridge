@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import types
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -180,8 +180,10 @@ def test_mcp_concurrency_and_cancellation() -> None:
 
         # 3. Cancel in-flight request 10 via notifications/cancelled
         _send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 10}})
+        cancel_deadline = time.monotonic() + 2.0
+        while "10" not in cancelled_seen and time.monotonic() < cancel_deadline:
+            time.sleep(0.05)
         # Send another fast ping (id=12) to confirm server stayed responsive & id=10 did not leak a response
-        time.sleep(0.3)
         _send({"jsonrpc": "2.0", "id": 12, "method": "ping"})
         resp2 = json.loads(proc.stdout.readline().decode("utf-8"))
         assert resp2["id"] == 12
@@ -215,7 +217,9 @@ def test_local_ai_real_cancel_and_malformed_json() -> None:
                 try:
                     self.wfile.write(b'data: {"choices":[{"delta":{"content":"Starting..."}}]}\n\n')
                     self.wfile.flush()
-                    time.sleep(10.0)
+                    # Sleep in short increments so test server exits quickly on shutdown
+                    for _ in range(50):
+                        time.sleep(0.1)
                 except OSError:
                     return
                 return
@@ -252,7 +256,8 @@ def test_local_ai_real_cancel_and_malformed_json() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-    httpd = HTTPServer(("127.0.0.1", 0), SlowAndMalformedHandler)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), SlowAndMalformedHandler)
+    httpd.daemon_threads = True
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
