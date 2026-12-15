@@ -8,13 +8,22 @@ Live, zero-dependency **All-in-One** extension by **FoS** connecting **Blender 4
 
 ---
 
-## Single-ZIP Installation (No Terminal, No External Python Needed!)
+## Installation (Auto-Updates via Blender Remote Repository OR Single ZIP)
 
+### Option 1 — Official FoS Remote Repository *(Recommended: 1-Click Install & Auto-Updates inside Blender!)*
 1. Open **Blender** (4.2, 4.3, 4.4, 5.0, 5.1, 5.2, 5.3+).
-2. Go to **Edit > Preferences > Get Extensions**.
-3. Click the top-right dropdown (`v`) -> **Install from Disk...**.
-4. Select **`FoS_Antigravity_Bridge-0.3.0.zip`** directly (do **not** unzip it!).
-5. Press `N` in the 3D Viewport -> **Antigravity** tab.
+2. Go to **Edit > Preferences > Get Extensions** -> click **Repositories** (top right) -> **`+`** -> **Add Remote Repository**.
+3. Paste this URL:
+   ```text
+   https://fullosdev.github.io/blender-antigravity-bridge/index.json
+   ```
+4. Enable **Check for Updates on Startup**, click **Create**, then search **Antigravity Bridge (FoS)** and click **Install**!
+
+### Option 2 — Direct Single-ZIP Install *(No Terminal, No External Python Needed!)*
+1. Open **Blender** (4.2 – 5.3+) -> **Edit > Preferences > Get Extensions**.
+2. Click the top-right dropdown (`v`) -> **Install from Disk...**.
+3. Select **`FoS_Antigravity_Bridge-0.3.0.zip`** directly (do **not** unzip it!).
+4. Press `N` in the 3D Viewport -> **Antigravity** tab.
 
 ### Mode A — Local AI Directly Inside Blender (Strata + Qwen 4.0 / Ollama / LM Studio)
 1. Start your local AI server — e.g. **Strata** running **Qwen 4.0** (`http://127.0.0.1:8080/v1`), **Ollama** (`http://127.0.0.1:11434/v1`), or **LM Studio** (`http://127.0.0.1:1234/v1`).

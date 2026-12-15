@@ -7,6 +7,7 @@ venv/
 
 # Build & temporary promo artifacts
 dist/
+site/
 blender_extension/antigravity_bridge/payload/
 blender_extension/antigravity_bridge/LICENSE
 store_assets/_tmp_*/
