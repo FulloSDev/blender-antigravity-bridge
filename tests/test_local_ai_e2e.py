@@ -144,7 +144,9 @@ import bpy
 
 sys.path.insert(0, r"{EXT_PARENT}")
 import antigravity_bridge
-from antigravity_bridge import local_ai
+from antigravity_bridge import handlers, local_ai
+
+handlers.set_runtime_policy_override(read_only_mode=False, allow_python_execution=True)
 
 # 1. Verify /v1/models auto-detection
 base_url = "http://127.0.0.1:{port}/v1"

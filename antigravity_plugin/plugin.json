@@ -2,7 +2,7 @@
   "name": "blender-bridge",
   "displayName": "Blender Bridge",
   "description": "Live localhost MCP & Local AI (Strata/Ollama/LM Studio) bridge by FoS for Blender 4.2-5.3+, including scene inspection, node graphs, bpy scripting, undo checkpoints, and viewport screenshots.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "FoS",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

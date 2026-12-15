@@ -56,7 +56,7 @@ Instead of copying and pasting Python scripts back and forth, describe what you 
 10. `blender_save_blend` — Save or Save As `.blend`
 
 #### What's Inside the Download
-- **`FoS_Antigravity_Bridge-0.2.0.zip`** — Single universal Blender 4.2–5.3+ Extension package with built-in Local AI chat panel (Strata / Qwen 4.0 / Ollama / LM Studio), Antigravity plugin, pure-Python MCP server, 1-click installer button, and MCP JSON copier. Install it directly in Blender (`Edit > Preferences > Get Extensions > Install from Disk...`).
+- **`FoS_Antigravity_Bridge-0.3.0.zip`** — Single universal Blender 4.2–5.3+ Extension package with built-in streaming Local AI chat panel (Strata / Qwen 4.0 / Ollama / LM Studio), token-authenticated concurrent MCP server, true Read-Only mode, 1-click installer button, and MCP JSON copier. Install it directly in Blender (`Edit > Preferences > Get Extensions > Install from Disk...`).
 
 #### Requirements & Supported Clients
 - **Blender** 4.2 or newer (tested live on Blender 5.1; forward-compatible with 5.2 and 5.3+)
@@ -77,7 +77,7 @@ Instead of copying and pasting Python scripts back and forth, describe what you 
 - **Does it work on macOS and Linux?**
   Yes, both the Blender extension and the pure-Python MCP server are cross-platform and include a shell installer (`install_macos_linux.sh`).
 
-> *Independent community project by **FoS**. Not affiliated with or endorsed by Google or the Blender Foundation. Released under `GPL-3.0-or-later`.*
+> *Independent community project by **FoS** ([fos3d.gumroad.com](https://fos3d.gumroad.com/)). Not affiliated with or endorsed by Google or the Blender Foundation. Released under `GPL-3.0-or-later`.*
 
 ---
 

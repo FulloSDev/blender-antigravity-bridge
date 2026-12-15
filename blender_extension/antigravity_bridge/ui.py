@@ -17,7 +17,8 @@ class ANTIGRAVITY_OT_start_bridge(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         prefs = get_prefs(context)
         port = prefs.port if prefs else 9876
-        ok, msg = get_server().start(port=port)
+        require_auth = prefs.require_auth_token if prefs else True
+        ok, msg = get_server().start(port=port, require_auth=require_auth)
         self.report({"INFO" if ok else "ERROR"}, msg)
         return {"FINISHED"}
 
@@ -85,6 +86,8 @@ class ANTIGRAVITY_OT_local_ai_fetch_models(bpy.types.Operator):
         prefs = get_prefs(context)
         if prefs is None:
             return {"CANCELLED"}
+        srv = get_server()
+        srv.ensure_pump_timer()
         agent = get_local_ai()
 
         def _apply_first_model(models: list[str]) -> None:
@@ -126,7 +129,6 @@ class ANTIGRAVITY_OT_local_ai_send(bpy.types.Operator):
             self.report({"WARNING"}, "Enter a prompt first.")
             return {"CANCELLED"}
 
-        # Ensure Blender's main-thread pump timer stays active while the Local AI worker runs
         srv = get_server()
         srv.set_keep_timer_alive(True)
         srv.ensure_pump_timer()
@@ -153,7 +155,7 @@ class ANTIGRAVITY_OT_local_ai_send(bpy.types.Operator):
 class ANTIGRAVITY_OT_local_ai_cancel(bpy.types.Operator):
     bl_idname = "antigravity.local_ai_cancel"
     bl_label = "Stop"
-    bl_description = "Cancel the current Local AI request"
+    bl_description = "Immediately cancel the active Local AI HTTP stream or queued Blender call"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         get_local_ai().cancel()
@@ -186,7 +188,10 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
         status_box = layout.box()
         row = status_box.row(align=True)
         if server.is_running:
-            row.label(text=f"MCP Connected: {server.host}:{server.port}", icon="LINKED")
+            row.label(text=f"MCP: {server.host}:{server.port}", icon="LINKED")
+            info_row = status_box.row(align=True)
+            auth_txt = "Token" if server.require_auth else "Open"
+            info_row.label(text=f"Session: {server.session_id}  ({auth_txt})", icon="LOCKED" if server.require_auth else "UNLOCKED")
         else:
             row.label(text="MCP Bridge: Stopped", icon="UNLINKED")
 
@@ -224,15 +229,21 @@ class ANTIGRAVITY_PT_main_panel(bpy.types.Panel):
             icon="COPYDOWN",
         )
 
-        # Settings
+        # Safety & Settings
         if prefs is not None:
             cfg_box = layout.box()
             cfg_box.label(text="Safety & Settings", icon="PREFERENCES")
             port_row = cfg_box.row()
             port_row.enabled = not server.is_running
             port_row.prop(prefs, "port")
+            auth_row = cfg_box.row()
+            auth_row.enabled = not server.is_running
+            auth_row.prop(prefs, "require_auth_token")
             cfg_box.prop(prefs, "auto_start")
-            cfg_box.prop(prefs, "allow_python_execution")
+            cfg_box.prop(prefs, "read_only_mode")
+            py_row = cfg_box.row()
+            py_row.enabled = not prefs.read_only_mode
+            py_row.prop(prefs, "allow_python_execution")
             cfg_box.prop(prefs, "auto_undo_push")
 
         # Activity Log
@@ -289,15 +300,18 @@ class ANTIGRAVITY_PT_local_ai_panel(bpy.types.Panel):
             act_row.operator("antigravity.local_ai_send", text="Send to Local AI", icon="PLAY")
         act_row.operator("antigravity.local_ai_clear", text="", icon="TRASH")
 
-        # Status & errors
+        # Status, live streaming preview & errors
         st_row = prompt_box.row()
         st_row.label(text=agent.status[:54], icon="TIME" if agent.is_busy else "INFO")
+        if agent.is_busy and agent.streaming_preview:
+            for sline in textwrap.wrap(agent.streaming_preview, width=38)[:2]:
+                prompt_box.label(text=sline)
         if agent.last_error:
             err_row = prompt_box.row()
             err_row.alert = True
             err_row.label(text=agent.last_error[:54], icon="ERROR")
 
-        # Chat history (last 5 entries, cleanly wrapped)
+        # Chat history
         history = agent.history[-5:]
         if history:
             hist_box = layout.box()

@@ -1,22 +1,89 @@
-"""Build the single universal All-in-One Blender 4.2-5.3+ Extension .zip and sync local plugin."""
+"""Build the single universal All-in-One Blender 4.2-5.3+ Extension .zip with version & payload checks."""
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
+import json
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
-VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent.parent
 EXT_SRC = ROOT / "blender_extension" / "antigravity_bridge"
+REGISTRY_SRC = EXT_SRC / "tool_registry.py"
 PAYLOAD_DIR = EXT_SRC / "payload"
 MCP_SRC = ROOT / "mcp_server"
 PLUGIN_SRC = ROOT / "antigravity_plugin"
 DIST_DIR = ROOT / "dist"
 PLUGIN_INSTALL_DIR = Path.home() / ".gemini" / "config" / "plugins" / "blender-bridge"
-OUTPUT_ZIP_NAME = f"FoS_Antigravity_Bridge-{VERSION}.zip"
+
+
+def load_single_source_version() -> str:
+    spec = importlib.util.spec_from_file_location("tool_registry", REGISTRY_SRC)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load {REGISTRY_SRC}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    version = getattr(mod, "BRIDGE_VERSION", None)
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError("BRIDGE_VERSION missing in tool_registry.py")
+    return version.strip()
+
+
+def check_version_consistency(expected_version: str) -> None:
+    """Fail the build if manifest or plugin metadata drift from tool_registry.BRIDGE_VERSION."""
+    manifest_path = EXT_SRC / "blender_manifest.toml"
+    manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_ver = manifest.get("version")
+
+    plugin_path = PLUGIN_SRC / "plugin.json"
+    plugin_meta = json.loads(plugin_path.read_text(encoding="utf-8"))
+    plugin_ver = plugin_meta.get("version")
+
+    mismatches = []
+    if manifest_ver != expected_version:
+        mismatches.append(f"blender_manifest.toml={manifest_ver!r}")
+    if plugin_ver != expected_version:
+        mismatches.append(f"antigravity_plugin/plugin.json={plugin_ver!r}")
+    if mismatches:
+        raise RuntimeError(
+            f"Version drift detected! Expected {expected_version!r} from tool_registry.py, "
+            f"found: {', '.join(mismatches)}."
+        )
+    print(f"Version consistency check PASSED: {expected_version}")
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sync_shared_registry() -> None:
+    """Keep mcp_server/tool_registry.py byte-identical to blender_extension/.../tool_registry.py."""
+    dest = MCP_SRC / "tool_registry.py"
+    shutil.copy2(REGISTRY_SRC, dest)
+    if _sha256(REGISTRY_SRC) != _sha256(dest):
+        raise RuntimeError("SHA-256 mismatch syncing tool_registry.py into mcp_server/")
+
+
+def verify_tree_parity(src_dir: Path, dst_dir: Path) -> None:
+    """Assert every non-cache file in src_dir exists in dst_dir with identical SHA-256."""
+    checked = 0
+    for src_file in sorted(src_dir.rglob("*")):
+        if src_file.is_dir() or "__pycache__" in src_file.parts or src_file.suffix == ".pyc":
+            continue
+        rel = src_file.relative_to(src_dir)
+        dst_file = dst_dir / rel
+        if not dst_file.exists():
+            raise RuntimeError(f"Payload verification failed: missing {dst_file}")
+        if _sha256(src_file) != _sha256(dst_file):
+            raise RuntimeError(f"Payload verification failed: hash mismatch for {rel}")
+        checked += 1
+    if checked == 0:
+        raise RuntimeError(f"Payload verification failed: no files verified in {src_dir}")
 
 
 def find_blender_executable() -> Path | None:
@@ -30,36 +97,50 @@ def find_blender_executable() -> Path | None:
 
 
 def stage_payload_into_extension() -> None:
-    """Copy mcp_server, antigravity_plugin, and LICENSE inside the Blender extension directory."""
+    sync_shared_registry()
+
     if PAYLOAD_DIR.exists():
         shutil.rmtree(PAYLOAD_DIR)
     PAYLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
+    dst_plugin = PAYLOAD_DIR / "antigravity_plugin"
+    dst_mcp = PAYLOAD_DIR / "mcp_server"
+
     shutil.copytree(
         PLUGIN_SRC,
-        PAYLOAD_DIR / "antigravity_plugin",
+        dst_plugin,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     shutil.copytree(
         MCP_SRC,
-        PAYLOAD_DIR / "mcp_server",
+        dst_mcp,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     license_src = ROOT / "LICENSE"
     if license_src.exists():
         shutil.copy2(license_src, EXT_SRC / "LICENSE")
 
+    verify_tree_parity(PLUGIN_SRC, dst_plugin)
+    verify_tree_parity(MCP_SRC, dst_mcp)
+    print("Payload SHA-256 parity check PASSED.")
 
-def build_all_in_one_extension() -> Path:
-    stage_payload_into_extension()
 
+def clean_dist_dir() -> None:
+    """Clean ALL old files AND extracted subdirectories under dist/."""
     DIST_DIR.mkdir(parents=True, exist_ok=True)
-    # Remove old split zip artifacts so dist/ only contains the single universal All-in-One .zip
-    for old_zip in DIST_DIR.glob("*.zip"):
-        old_zip.unlink()
+    for item in DIST_DIR.iterdir():
+        if item.is_dir():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
 
-    out_zip = DIST_DIR / OUTPUT_ZIP_NAME
 
+def build_all_in_one_extension(version: str) -> Path:
+    check_version_consistency(version)
+    stage_payload_into_extension()
+    clean_dist_dir()
+
+    out_zip = DIST_DIR / f"FoS_Antigravity_Bridge-{version}.zip"
     blender_exe = find_blender_executable()
     if blender_exe is not None:
         print(f"Building All-in-One extension with Blender CLI: {blender_exe}")
@@ -134,7 +215,8 @@ def install_antigravity_plugin() -> Path:
 
 
 def main() -> None:
-    build_all_in_one_extension()
+    version = load_single_source_version()
+    build_all_in_one_extension(version)
     install_antigravity_plugin()
 
 

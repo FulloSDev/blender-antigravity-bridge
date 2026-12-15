@@ -1,4 +1,4 @@
-"""Main-thread Blender command handlers for Antigravity Bridge."""
+"""Main-thread Blender command handlers with strict validation, atomic mutations, and true read-only mode."""
 
 from __future__ import annotations
 
@@ -15,7 +15,49 @@ import bmesh
 import bpy
 import mathutils
 
-BRIDGE_VERSION = "0.2.0"
+from .tool_registry import BRIDGE_VERSION, get_action_category
+
+SUPPORTED_PRIMITIVES = (
+    "CUBE",
+    "UV_SPHERE",
+    "ICO_SPHERE",
+    "CYLINDER",
+    "CONE",
+    "TORUS",
+    "PLANE",
+    "MONKEY",
+    "CIRCLE",
+    "GRID",
+)
+SUPPORTED_SHADING_MODES = ("WIREFRAME", "SOLID", "MATERIAL", "RENDERED")
+
+# Optional runtime policy overrides (useful for headless tests where AddonPreferences is absent).
+_POLICY_OVERRIDE: dict[str, bool] = {}
+
+
+def set_runtime_policy_override(
+    *,
+    read_only_mode: bool | None = None,
+    allow_python_execution: bool | None = None,
+    auto_undo_push: bool | None = None,
+) -> None:
+    if read_only_mode is not None:
+        _POLICY_OVERRIDE["read_only_mode"] = bool(read_only_mode)
+    if allow_python_execution is not None:
+        _POLICY_OVERRIDE["allow_python_execution"] = bool(allow_python_execution)
+    if auto_undo_push is not None:
+        _POLICY_OVERRIDE["auto_undo_push"] = bool(auto_undo_push)
+
+
+def clear_runtime_policy_override() -> None:
+    _POLICY_OVERRIDE.clear()
+
+
+def _error(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+    resp: dict[str, Any] = {"ok": False, "error_code": code, "error": message}
+    if details is not None:
+        resp["data"] = details
+    return resp
 
 
 def _get_prefs() -> Any | None:
@@ -28,14 +70,29 @@ def _get_prefs() -> Any | None:
     return addon.preferences
 
 
-def _allow_python_execution() -> bool:
+def _is_read_only_mode() -> bool:
+    if "read_only_mode" in _POLICY_OVERRIDE:
+        return _POLICY_OVERRIDE["read_only_mode"]
     prefs = _get_prefs()
     if prefs is None:
-        return True
-    return bool(getattr(prefs, "allow_python_execution", True))
+        return False
+    return bool(getattr(prefs, "read_only_mode", False))
+
+
+def _allow_python_execution() -> bool:
+    if _is_read_only_mode():
+        return False
+    if "allow_python_execution" in _POLICY_OVERRIDE:
+        return _POLICY_OVERRIDE["allow_python_execution"]
+    prefs = _get_prefs()
+    if prefs is None:
+        return False
+    return bool(getattr(prefs, "allow_python_execution", False))
 
 
 def _auto_undo_push_enabled() -> bool:
+    if "auto_undo_push" in _POLICY_OVERRIDE:
+        return _POLICY_OVERRIDE["auto_undo_push"]
     prefs = _get_prefs()
     if prefs is None:
         return True
@@ -48,7 +105,6 @@ def _push_undo(message: str) -> None:
     try:
         bpy.ops.ed.undo_push(message=message)
     except Exception:
-        # Background mode or certain contexts may not support undo_push.
         pass
 
 
@@ -84,7 +140,6 @@ def _serialize_value(value: Any, depth: int = 0) -> Any:
         return {str(k): _serialize_value(v, depth + 1) for k, v in list(value.items())[:100]}
     if isinstance(value, (list, tuple, set)):
         return [_serialize_value(v, depth + 1) for v in list(value)[:100]]
-    # Blender bpy_prop_array
     if hasattr(value, "__len__") and hasattr(value, "__iter__") and not isinstance(value, (bytes, bytearray)):
         try:
             return [_serialize_value(v, depth + 1) for v in list(value)[:32]]
@@ -101,16 +156,93 @@ def _collection_tree(coll: bpy.types.Collection) -> dict[str, Any]:
     }
 
 
-def _handle_ping(_params: dict[str, Any]) -> dict[str, Any]:
+# -------------------------------------------------------------------------
+# Strict pre-mutation validators
+# -------------------------------------------------------------------------
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _validate_allowed_keys(params: dict[str, Any], allowed: set[str]) -> str | None:
+    unknown = sorted(set(params.keys()) - allowed)
+    if unknown:
+        return f"Unexpected parameter(s): {', '.join(unknown)}."
+    return None
+
+
+def _validate_vec3(val: Any, field: str) -> tuple[tuple[float, float, float] | None, str | None]:
+    if not isinstance(val, (list, tuple)) or len(val) != 3 or not all(_is_number(v) for v in val):
+        return None, f"Parameter '{field}' must be an array of 3 finite numbers."
+    return (float(val[0]), float(val[1]), float(val[2])), None
+
+
+def _validate_color(val: Any) -> tuple[list[float] | None, str | None]:
+    if not isinstance(val, (list, tuple)) or len(val) not in (3, 4) or not all(_is_number(v) for v in val):
+        return None, "Parameter 'color' must be an array of 3 or 4 numbers in [0.0, 1.0]."
+    nums = [float(v) for v in val]
+    if any(c < 0.0 or c > 1.0 for c in nums):
+        return None, "Parameter 'color' components must be between 0.0 and 1.0."
+    if len(nums) == 3:
+        nums.append(1.0)
+    return nums, None
+
+
+def _validate_bool(val: Any, field: str) -> tuple[bool | None, str | None]:
+    if not isinstance(val, bool):
+        return None, f"Parameter '{field}' must be a boolean."
+    return val, None
+
+
+def _validate_int_range(val: Any, field: str, lo: int, hi: int) -> tuple[int | None, str | None]:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None, f"Parameter '{field}' must be an integer."
+    if val < lo or val > hi:
+        return None, f"Parameter '{field}' must be between {lo} and {hi}."
+    return val, None
+
+
+def _validate_nonempty_str(val: Any, field: str) -> tuple[str | None, str | None]:
+    if not isinstance(val, str) or not val.strip():
+        return None, f"Parameter '{field}' must be a non-empty string."
+    return val.strip(), None
+
+
+def _would_create_parent_cycle(obj: Any, candidate_parent: Any) -> bool:
+    cur = candidate_parent
+    visited: set[int] = set()
+    while cur is not None:
+        if cur == obj:
+            return True
+        cid = id(cur)
+        if cid in visited:
+            break
+        visited.add(cid)
+        cur = getattr(cur, "parent", None)
+    return False
+
+
+# -------------------------------------------------------------------------
+# Handlers
+# -------------------------------------------------------------------------
+def _handle_ping(params: dict[str, Any]) -> dict[str, Any]:
+    err = _validate_allowed_keys(params, set())
+    if err:
+        return _error("INVALID_PARAMS", err)
+
     scene = bpy.context.scene
     render_engines = [
         item.identifier for item in scene.render.bl_rna.properties["engine"].enum_items
     ]
+    from . import get_server
+
+    srv = get_server()
     return {
         "ok": True,
         "summary": f"Blender {bpy.app.version_string}",
         "data": {
             "bridge_version": BRIDGE_VERSION,
+            "session_id": srv.session_id or None,
+            "auth_required": srv.require_auth,
             "blender_version": list(bpy.app.version),
             "blender_version_string": bpy.app.version_string,
             "blend_filepath": bpy.data.filepath or None,
@@ -119,6 +251,7 @@ def _handle_ping(_params: dict[str, Any]) -> dict[str, Any]:
             "object_count": len(scene.objects),
             "render_engine": scene.render.engine,
             "available_render_engines": render_engines,
+            "read_only_mode": _is_read_only_mode(),
             "allow_python_execution": _allow_python_execution(),
             "auto_undo_push": _auto_undo_push_enabled(),
             "background": bool(bpy.app.background),
@@ -127,10 +260,27 @@ def _handle_ping(_params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_get_scene_info(params: dict[str, Any]) -> dict[str, Any]:
-    scene = bpy.context.scene
-    max_objects = int(params.get("max_objects", 200))
-    include_collections = bool(params.get("include_collections", True))
+    err = _validate_allowed_keys(params, {"max_objects", "include_collections"})
+    if err:
+        return _error("INVALID_PARAMS", err)
 
+    max_objects = 200
+    if "max_objects" in params:
+        val, err = _validate_int_range(params["max_objects"], "max_objects", 1, 2000)
+        if err:
+            return _error("INVALID_PARAMS", err)
+        assert val is not None
+        max_objects = val
+
+    include_collections = True
+    if "include_collections" in params:
+        val, err = _validate_bool(params["include_collections"], "include_collections")
+        if err:
+            return _error("INVALID_PARAMS", err)
+        assert val is not None
+        include_collections = val
+
+    scene = bpy.context.scene
     active_obj = getattr(bpy.context, "active_object", None)
     selected_names = [obj.name for obj in getattr(bpy.context, "selected_objects", [])]
 
@@ -202,13 +352,17 @@ def _handle_get_scene_info(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_get_object_info(params: dict[str, Any]) -> dict[str, Any]:
-    name = params.get("name")
-    if not name or not isinstance(name, str):
-        return {"ok": False, "error": "Parameter 'name' (object name) is required."}
+    err = _validate_allowed_keys(params, {"name"})
+    if err:
+        return _error("INVALID_PARAMS", err)
+
+    name, err = _validate_nonempty_str(params.get("name"), "name")
+    if err or name is None:
+        return _error("INVALID_PARAMS", err or "Parameter 'name' is required.")
 
     obj = bpy.data.objects.get(name)
     if obj is None:
-        return {"ok": False, "error": f"Object '{name}' not found."}
+        return _error("OBJECT_NOT_FOUND", f"Object '{name}' not found.")
 
     world_bbox = [
         _vec_to_list(obj.matrix_world @ mathutils.Vector(corner))
@@ -230,11 +384,7 @@ def _handle_get_object_info(params: dict[str, Any]) -> dict[str, Any]:
             m_info["node_group"] = mod.node_group.name
         modifiers_info.append(m_info)
 
-    custom_props = {
-        k: _serialize_value(obj[k])
-        for k in obj.keys()
-        if k != "_RNA_UI"
-    }
+    custom_props = {k: _serialize_value(obj[k]) for k in obj.keys() if k != "_RNA_UI"}
 
     data: dict[str, Any] = {
         "name": obj.name,
@@ -313,72 +463,98 @@ def _serialize_node_tree(node_tree: bpy.types.NodeTree) -> dict[str, Any]:
 
 
 def _handle_get_node_tree(params: dict[str, Any]) -> dict[str, Any]:
-    target_type = str(params.get("target_type", "material")).lower()
-    name = params.get("name")
+    err = _validate_allowed_keys(params, {"target_type", "name"})
+    if err:
+        return _error("INVALID_PARAMS", err)
 
+    target_raw = params.get("target_type", "material")
+    if not isinstance(target_raw, str):
+        return _error("INVALID_PARAMS", "Parameter 'target_type' must be a string.")
+    target_type = target_raw.lower()
+    if target_type not in ("material", "geometry", "compositor"):
+        return _error(
+            "INVALID_PARAMS",
+            f"Unsupported target_type '{target_type}'. Use 'material', 'geometry', or 'compositor'.",
+        )
+
+    name = params.get("name")
     if target_type == "material":
-        if not name:
-            return {"ok": False, "error": "Parameter 'name' (material name) is required."}
-        mat = bpy.data.materials.get(name)
+        name_clean, err = _validate_nonempty_str(name, "name")
+        if err or name_clean is None:
+            return _error("INVALID_PARAMS", "Parameter 'name' (material name) is required.")
+        mat = bpy.data.materials.get(name_clean)
         if mat is None:
-            return {"ok": False, "error": f"Material '{name}' not found."}
+            return _error("MATERIAL_NOT_FOUND", f"Material '{name_clean}' not found.")
         if mat.node_tree is None:
-            return {"ok": True, "summary": f"Material '{name}' has no node tree", "data": {"use_nodes": False}}
+            return {"ok": True, "summary": f"Material '{name_clean}' has no node tree", "data": {"use_nodes": False}}
         return {
             "ok": True,
-            "summary": f"Material '{name}' ({len(mat.node_tree.nodes)} nodes)",
+            "summary": f"Material '{name_clean}' ({len(mat.node_tree.nodes)} nodes)",
             "data": _serialize_node_tree(mat.node_tree),
         }
 
     if target_type == "geometry":
-        if not name:
-            return {"ok": False, "error": "Parameter 'name' (node group or object name) is required."}
-        group = bpy.data.node_groups.get(name)
+        name_clean, err = _validate_nonempty_str(name, "name")
+        if err or name_clean is None:
+            return _error("INVALID_PARAMS", "Parameter 'name' (node group or object name) is required.")
+        group = bpy.data.node_groups.get(name_clean)
         if group is None:
-            obj = bpy.data.objects.get(name)
+            obj = bpy.data.objects.get(name_clean)
             if obj is not None:
                 for mod in obj.modifiers:
                     if mod.type == "NODES" and getattr(mod, "node_group", None) is not None:
                         group = mod.node_group
                         break
         if group is None:
-            return {"ok": False, "error": f"Geometry node group for '{name}' not found."}
+            return _error("NODE_GROUP_NOT_FOUND", f"Geometry node group for '{name_clean}' not found.")
         return {
             "ok": True,
             "summary": f"Geometry Nodes '{group.name}' ({len(group.nodes)} nodes)",
             "data": _serialize_node_tree(group),
         }
 
-    if target_type == "compositor":
-        scene = bpy.context.scene
-        tree = getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None)
-        if tree is None:
-            return {"ok": True, "summary": "Compositor has no active node tree", "data": {"use_nodes": False}}
-        return {
-            "ok": True,
-            "summary": f"Compositor ({len(tree.nodes)} nodes)",
-            "data": _serialize_node_tree(tree),
-        }
-
-    return {"ok": False, "error": f"Unsupported target_type '{target_type}'. Use 'material', 'geometry', or 'compositor'."}
+    scene = bpy.context.scene
+    tree = getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None)
+    if tree is None:
+        return {"ok": True, "summary": "Compositor has no active node tree", "data": {"use_nodes": False}}
+    return {
+        "ok": True,
+        "summary": f"Compositor ({len(tree.nodes)} nodes)",
+        "data": _serialize_node_tree(tree),
+    }
 
 
 def _handle_execute_python(params: dict[str, Any]) -> dict[str, Any]:
-    if not _allow_python_execution():
-        return {
-            "ok": False,
-            "error": (
-                "Python execution is currently disabled in Blender "
-                "(enable 'Allow Python Execution' in View3D > Sidebar > Antigravity)."
-            ),
-        }
+    err = _validate_allowed_keys(params, {"code", "undo_label", "push_undo"})
+    if err:
+        return _error("INVALID_PARAMS", err)
 
-    code = params.get("code")
-    if not isinstance(code, str) or not code.strip():
-        return {"ok": False, "error": "Parameter 'code' must be a non-empty Python string."}
+    code, err = _validate_nonempty_str(params.get("code"), "code")
+    if err or code is None:
+        return _error("INVALID_PARAMS", err or "Parameter 'code' must be a non-empty Python string.")
 
-    undo_label = str(params.get("undo_label") or "Antigravity: Execute Python")
-    push_undo = bool(params.get("push_undo", True))
+    undo_label = "Antigravity: Execute Python"
+    if "undo_label" in params and params["undo_label"] is not None:
+        if not isinstance(params["undo_label"], str):
+            return _error("INVALID_PARAMS", "Parameter 'undo_label' must be a string.")
+        undo_label = params["undo_label"].strip() or undo_label
+
+    push_undo = True
+    if "push_undo" in params:
+        val, err = _validate_bool(params["push_undo"], "push_undo")
+        if err or val is None:
+            return _error("INVALID_PARAMS", err or "Parameter 'push_undo' must be a boolean.")
+        push_undo = val
+
+    # Syntax pre-check before touching undo history or scene
+    try:
+        compiled = compile(code, "<antigravity_python>", "exec")
+    except SyntaxError as exc:
+        return _error(
+            "SYNTAX_ERROR",
+            f"Python syntax error on line {exc.lineno}: {exc.msg}",
+            {"lineno": exc.lineno, "offset": exc.offset, "text": exc.text},
+        )
 
     if push_undo:
         _push_undo(f"Before: {undo_label}")
@@ -396,18 +572,18 @@ def _handle_execute_python(params: dict[str, Any]) -> dict[str, Any]:
 
     try:
         with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
-            exec(compile(code, "<antigravity_python>", "exec"), namespace, namespace)
+            exec(compiled, namespace, namespace)
     except Exception:
         tb = traceback.format_exc()
-        return {
-            "ok": False,
-            "error": "Python execution raised an exception.",
-            "data": {
+        return _error(
+            "EXECUTION_ERROR",
+            "Python execution raised an exception.",
+            {
                 "stdout": stdout_buf.getvalue(),
                 "stderr": stderr_buf.getvalue(),
                 "traceback": tb,
             },
-        }
+        )
 
     _refresh_viewport()
     if push_undo:
@@ -441,24 +617,59 @@ def _find_view3d_context() -> tuple[Any, Any, Any, Any] | None:
 
 
 def _handle_capture_viewport(params: dict[str, Any]) -> dict[str, Any]:
-    scene = bpy.context.scene
-    render = scene.render
-    mode = str(params.get("mode", "viewport")).lower()
-    width = max(128, min(2048, int(params.get("width", 1024))))
-    height = max(128, min(2048, int(params.get("height", 768))))
+    err = _validate_allowed_keys(
+        params,
+        {"mode", "width", "height", "shading", "camera_view", "output_path", "include_base64"},
+    )
+    if err:
+        return _error("INVALID_PARAMS", err)
+
+    mode_raw = params.get("mode", "viewport")
+    if not isinstance(mode_raw, str) or mode_raw.lower() not in ("viewport", "render"):
+        return _error("INVALID_PARAMS", "Parameter 'mode' must be 'viewport' or 'render'.")
+    mode = mode_raw.lower()
+
+    width, err = _validate_int_range(params.get("width", 1024), "width", 128, 2048)
+    if err or width is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'width'.")
+
+    height, err = _validate_int_range(params.get("height", 768), "height", 128, 2048)
+    if err or height is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'height'.")
+
     shading = params.get("shading")
-    camera_view = bool(params.get("camera_view", False))
-    include_base64 = bool(params.get("include_base64", True))
+    shading_upper: str | None = None
+    if shading is not None:
+        if not isinstance(shading, str) or shading.upper() not in SUPPORTED_SHADING_MODES:
+            return _error(
+                "INVALID_PARAMS",
+                f"Parameter 'shading' must be one of {', '.join(SUPPORTED_SHADING_MODES)}.",
+            )
+        shading_upper = shading.upper()
+
+    camera_view, err = _validate_bool(params.get("camera_view", False), "camera_view")
+    if err or camera_view is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'camera_view'.")
+
+    include_base64, err = _validate_bool(params.get("include_base64", True), "include_base64")
+    if err or include_base64 is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'include_base64'.")
 
     output_path = params.get("output_path")
-    if output_path and isinstance(output_path, str):
-        target_path = os.path.abspath(output_path)
+    is_temp_file = False
+    if output_path is not None:
+        clean_out, err = _validate_nonempty_str(output_path, "output_path")
+        if err or clean_out is None:
+            return _error("INVALID_PARAMS", err or "Invalid 'output_path'.")
+        target_path = os.path.abspath(clean_out)
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
     else:
         fd, target_path = tempfile.mkstemp(prefix="antigravity_blender_", suffix=".png")
         os.close(fd)
+        is_temp_file = True
 
-    # Save current render settings so we leave the user's scene untouched.
+    scene = bpy.context.scene
+    render = scene.render
     orig_filepath = render.filepath
     orig_format = render.image_settings.file_format
     orig_res_x = render.resolution_x
@@ -479,11 +690,9 @@ def _handle_capture_viewport(params: dict[str, Any]) -> dict[str, Any]:
         used_mode = mode
         if mode == "viewport" and view3d is not None and not bpy.app.background:
             window, area, region, space = view3d
-            if shading and isinstance(shading, str):
-                shading_upper = shading.upper()
-                if shading_upper in ("WIREFRAME", "SOLID", "MATERIAL", "RENDERED"):
-                    orig_shading_type = space.shading.type
-                    space.shading.type = shading_upper
+            if shading_upper is not None:
+                orig_shading_type = space.shading.type
+                space.shading.type = shading_upper
             if camera_view and scene.camera is not None and space.region_3d is not None:
                 orig_view_persp = space.region_3d.view_perspective
                 space.region_3d.view_perspective = "CAMERA"
@@ -493,24 +702,23 @@ def _handle_capture_viewport(params: dict[str, Any]) -> dict[str, Any]:
         else:
             used_mode = "render"
             if scene.camera is None:
-                return {
-                    "ok": False,
-                    "error": (
-                        "Cannot capture image: no 3D Viewport available (or render mode requested) "
-                        "and the scene has no active camera."
-                    ),
-                }
+                return _error(
+                    "NO_ACTIVE_CAMERA",
+                    "Cannot capture image: no 3D Viewport available (or render mode requested) "
+                    "and the scene has no active camera.",
+                )
             bpy.ops.render.render(write_still=True)
 
         if not os.path.exists(target_path) or os.path.getsize(target_path) == 0:
-            return {"ok": False, "error": f"Capture did not produce an image at {target_path}."}
+            return _error("RENDER_ERROR", f"Capture did not produce an image at {target_path}.")
 
+        size_bytes = os.path.getsize(target_path)
         data: dict[str, Any] = {
-            "path": target_path,
+            "path": None if (is_temp_file and _is_read_only_mode()) else target_path,
             "mode": used_mode,
             "width": width,
             "height": height,
-            "size_bytes": os.path.getsize(target_path),
+            "size_bytes": size_bytes,
         }
         if include_base64:
             with open(target_path, "rb") as fh:
@@ -534,19 +742,53 @@ def _handle_capture_viewport(params: dict[str, Any]) -> dict[str, Any]:
                 space.shading.type = orig_shading_type
             if orig_view_persp is not None and space.region_3d is not None:
                 space.region_3d.view_perspective = orig_view_persp
+        # In Read-Only mode, leave zero temporary files on disk after encoding base64.
+        if is_temp_file and _is_read_only_mode():
+            try:
+                if os.path.exists(target_path):
+                    os.remove(target_path)
+            except OSError:
+                pass
 
 
 def _handle_create_primitive(params: dict[str, Any]) -> dict[str, Any]:
-    prim_type = str(params.get("primitive", "CUBE")).upper()
-    name = params.get("name")
-    location = params.get("location", [0.0, 0.0, 0.0])
-    rotation_deg = params.get("rotation_deg", [0.0, 0.0, 0.0])
-    scale = params.get("scale", [1.0, 1.0, 1.0])
-    color = params.get("color")
+    err = _validate_allowed_keys(params, {"primitive", "name", "location", "rotation_deg", "scale", "color"})
+    if err:
+        return _error("INVALID_PARAMS", err)
 
-    rot_rad = [math.radians(float(a)) for a in rotation_deg]
-    loc_tuple = tuple(float(v) for v in location)
+    prim_raw = params.get("primitive", "CUBE")
+    if not isinstance(prim_raw, str) or prim_raw.upper() not in SUPPORTED_PRIMITIVES:
+        return _error(
+            "INVALID_PARAMS",
+            f"Unknown primitive '{prim_raw}'. Supported: {', '.join(SUPPORTED_PRIMITIVES)}.",
+        )
+    prim_type = prim_raw.upper()
 
+    name_clean: str | None = None
+    if "name" in params and params["name"] is not None:
+        name_clean, err = _validate_nonempty_str(params["name"], "name")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    loc_tuple, err = _validate_vec3(params.get("location", [0.0, 0.0, 0.0]), "location")
+    if err or loc_tuple is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'location'.")
+
+    rot_deg_tuple, err = _validate_vec3(params.get("rotation_deg", [0.0, 0.0, 0.0]), "rotation_deg")
+    if err or rot_deg_tuple is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'rotation_deg'.")
+
+    scale_tuple, err = _validate_vec3(params.get("scale", [1.0, 1.0, 1.0]), "scale")
+    if err or scale_tuple is None:
+        return _error("INVALID_PARAMS", err or "Invalid 'scale'.")
+
+    rgba: list[float] | None = None
+    if "color" in params and params["color"] is not None:
+        rgba, err = _validate_color(params["color"])
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    rot_rad = tuple(math.radians(a) for a in rot_deg_tuple)
     _push_undo(f"Before: Create {prim_type}")
 
     op_map = {
@@ -561,29 +803,22 @@ def _handle_create_primitive(params: dict[str, Any]) -> dict[str, Any]:
         "CIRCLE": lambda: bpy.ops.mesh.primitive_circle_add(location=loc_tuple, rotation=rot_rad),
         "GRID": lambda: bpy.ops.mesh.primitive_grid_add(location=loc_tuple, rotation=rot_rad),
     }
-    creator = op_map.get(prim_type)
-    if creator is None:
-        return {
-            "ok": False,
-            "error": f"Unknown primitive '{prim_type}'. Supported: {', '.join(sorted(op_map))}.",
-        }
 
-    creator()
+    op_map[prim_type]()
     obj = bpy.context.active_object
     if obj is None:
-        return {"ok": False, "error": "Blender did not return an active object after creation."}
+        return _error("INTERNAL_ERROR", "Blender did not return an active object after creation.")
 
-    obj.scale = tuple(float(v) for v in scale)
-    if name and isinstance(name, str):
-        obj.name = name
+    obj.scale = scale_tuple
+    if name_clean is not None:
+        obj.name = name_clean
 
-    if color and isinstance(color, (list, tuple)) and len(color) in (3, 4):
-        rgba = [float(c) for c in color] + ([1.0] if len(color) == 3 else [])
+    if rgba is not None:
         mat = bpy.data.materials.new(name=f"{obj.name}_Mat")
         if bpy.app.version < (5, 0, 0) and hasattr(mat, "use_nodes"):
             mat.use_nodes = True
         bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.node_tree else None
-        if bsdf is not None:
+        if bsdf is not None and "Base Color" in bsdf.inputs:
             bsdf.inputs["Base Color"].default_value = rgba
         obj.data.materials.append(mat)
 
@@ -604,49 +839,128 @@ def _handle_create_primitive(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_modify_object(params: dict[str, Any]) -> dict[str, Any]:
-    name = params.get("name")
-    if not name or not isinstance(name, str):
-        return {"ok": False, "error": "Parameter 'name' is required."}
+    """Validate EVERY parameter first, then apply mutations atomically."""
+    allowed = {
+        "name",
+        "new_name",
+        "location",
+        "rotation_deg",
+        "scale",
+        "hide_viewport",
+        "hide_render",
+        "parent",
+        "shading",
+        "delete",
+    }
+    err = _validate_allowed_keys(params, allowed)
+    if err:
+        return _error("INVALID_PARAMS", err)
+
+    name, err = _validate_nonempty_str(params.get("name"), "name")
+    if err or name is None:
+        return _error("INVALID_PARAMS", err or "Parameter 'name' is required.")
 
     obj = bpy.data.objects.get(name)
     if obj is None:
-        return {"ok": False, "error": f"Object '{name}' not found."}
+        return _error("OBJECT_NOT_FOUND", f"Object '{name}' not found.")
 
-    _push_undo(f"Before: Modify {name}")
+    # Phase 1: Validate ALL parameters before changing a single property on `obj`!
+    delete_flag = False
+    if "delete" in params:
+        val, err = _validate_bool(params["delete"], "delete")
+        if err or val is None:
+            return _error("INVALID_PARAMS", err or "Invalid 'delete'.")
+        delete_flag = val
 
-    if params.get("delete"):
+    if delete_flag:
+        _push_undo(f"Before: Delete {name}")
         bpy.data.objects.remove(obj, do_unlink=True)
         _refresh_viewport()
         _push_undo(f"Antigravity: Delete {name}")
         return {"ok": True, "summary": f"Deleted '{name}'", "data": {"deleted": name}}
 
-    if isinstance(params.get("new_name"), str) and params["new_name"].strip():
-        obj.name = params["new_name"].strip()
-    if isinstance(params.get("location"), list) and len(params["location"]) == 3:
-        obj.location = tuple(float(v) for v in params["location"])
-    if isinstance(params.get("rotation_deg"), list) and len(params["rotation_deg"]) == 3:
-        obj.rotation_euler = tuple(math.radians(float(v)) for v in params["rotation_deg"])
-    if isinstance(params.get("scale"), list) and len(params["scale"]) == 3:
-        obj.scale = tuple(float(v) for v in params["scale"])
+    new_name: str | None = None
+    if "new_name" in params:
+        new_name, err = _validate_nonempty_str(params["new_name"], "new_name")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    new_loc: tuple[float, float, float] | None = None
+    if "location" in params:
+        new_loc, err = _validate_vec3(params["location"], "location")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    new_rot: tuple[float, float, float] | None = None
+    if "rotation_deg" in params:
+        rot_deg, err = _validate_vec3(params["rotation_deg"], "rotation_deg")
+        if err or rot_deg is None:
+            return _error("INVALID_PARAMS", err or "Invalid 'rotation_deg'.")
+        new_rot = tuple(math.radians(a) for a in rot_deg)
+
+    new_scale: tuple[float, float, float] | None = None
+    if "scale" in params:
+        new_scale, err = _validate_vec3(params["scale"], "scale")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    new_hide_vp: bool | None = None
     if "hide_viewport" in params:
-        obj.hide_viewport = bool(params["hide_viewport"])
+        new_hide_vp, err = _validate_bool(params["hide_viewport"], "hide_viewport")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    new_hide_render: bool | None = None
     if "hide_render" in params:
-        obj.hide_render = bool(params["hide_render"])
+        new_hide_render, err = _validate_bool(params["hide_render"], "hide_render")
+        if err:
+            return _error("INVALID_PARAMS", err)
+
+    set_parent = False
+    resolved_parent: Any = None
     if "parent" in params:
-        parent_name = params["parent"]
-        if parent_name is None or parent_name == "":
-            obj.parent = None
-        else:
-            parent_obj = bpy.data.objects.get(str(parent_name))
+        set_parent = True
+        parent_val = params["parent"]
+        if parent_val is None or parent_val == "":
+            resolved_parent = None
+        elif isinstance(parent_val, str):
+            parent_obj = bpy.data.objects.get(parent_val)
             if parent_obj is None:
-                return {"ok": False, "error": f"Parent object '{parent_name}' not found."}
-            obj.parent = parent_obj
-    if isinstance(params.get("shading"), str) and obj.type == "MESH" and obj.data is not None:
-        shade_mode = params["shading"].lower()
-        if shade_mode in ("smooth", "flat"):
-            smooth = shade_mode == "smooth"
-            for poly in obj.data.polygons:
-                poly.use_smooth = smooth
+                return _error("OBJECT_NOT_FOUND", f"Parent object '{parent_val}' not found.")
+            if _would_create_parent_cycle(obj, parent_obj):
+                return _error("INVALID_PARAMS", f"Setting parent to '{parent_val}' would create a parenting cycle.")
+            resolved_parent = parent_obj
+        else:
+            return _error("INVALID_PARAMS", "Parameter 'parent' must be a string object name or null.")
+
+    new_smooth: bool | None = None
+    if "shading" in params:
+        shade_raw = params["shading"]
+        if not isinstance(shade_raw, str) or shade_raw.lower() not in ("smooth", "flat"):
+            return _error("INVALID_PARAMS", "Parameter 'shading' must be 'smooth' or 'flat'.")
+        if obj.type != "MESH" or obj.data is None:
+            return _error("INVALID_PARAMS", f"Cannot set shading on non-mesh object '{name}' ({obj.type}).")
+        new_smooth = shade_raw.lower() == "smooth"
+
+    # Phase 2: All validations succeeded — apply mutations atomically!
+    _push_undo(f"Before: Modify {name}")
+    if new_name is not None:
+        obj.name = new_name
+    if new_loc is not None:
+        obj.location = new_loc
+    if new_rot is not None:
+        obj.rotation_euler = new_rot
+    if new_scale is not None:
+        obj.scale = new_scale
+    if new_hide_vp is not None:
+        obj.hide_viewport = new_hide_vp
+    if new_hide_render is not None:
+        obj.hide_render = new_hide_render
+    if set_parent:
+        obj.parent = resolved_parent
+    if new_smooth is not None:
+        for poly in obj.data.polygons:
+            poly.use_smooth = new_smooth
 
     _refresh_viewport()
     _push_undo(f"Antigravity: Modify {obj.name}")
@@ -666,28 +980,38 @@ def _handle_modify_object(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _handle_undo_last(_params: dict[str, Any]) -> dict[str, Any]:
+def _handle_undo_last(params: dict[str, Any]) -> dict[str, Any]:
+    err = _validate_allowed_keys(params, set())
+    if err:
+        return _error("INVALID_PARAMS", err)
     try:
         bpy.ops.ed.undo()
     except Exception as exc:
-        return {"ok": False, "error": f"Undo failed: {exc}"}
+        return _error("EXECUTION_ERROR", f"Undo failed: {exc}")
     _refresh_viewport()
     return {"ok": True, "summary": "Undid last step", "data": {"undone": True}}
 
 
 def _handle_save_blend(params: dict[str, Any]) -> dict[str, Any]:
+    err = _validate_allowed_keys(params, {"filepath"})
+    if err:
+        return _error("INVALID_PARAMS", err)
+
     filepath = params.get("filepath")
-    if filepath and isinstance(filepath, str):
-        abs_path = os.path.abspath(filepath)
+    if filepath is not None:
+        clean_fp, err = _validate_nonempty_str(filepath, "filepath")
+        if err or clean_fp is None:
+            return _error("INVALID_PARAMS", err or "Invalid 'filepath'.")
+        abs_path = os.path.abspath(clean_fp)
         os.makedirs(os.path.dirname(abs_path), exist_ok=True)
         bpy.ops.wm.save_as_mainfile(filepath=abs_path)
         saved_path = abs_path
     else:
         if not bpy.data.filepath:
-            return {
-                "ok": False,
-                "error": "Current file has never been saved. Provide a 'filepath' parameter.",
-            }
+            return _error(
+                "INVALID_PARAMS",
+                "Current file has never been saved. Provide a 'filepath' parameter.",
+            )
         bpy.ops.wm.save_mainfile()
         saved_path = bpy.data.filepath
 
@@ -715,8 +1039,31 @@ HANDLERS = {
 def dispatch_command(action: str, params: dict[str, Any]) -> dict[str, Any]:
     handler = HANDLERS.get(action)
     if handler is None:
-        return {
-            "ok": False,
-            "error": f"Unknown action '{action}'. Available: {', '.join(sorted(HANDLERS))}.",
-        }
+        return _error(
+            "UNKNOWN_ACTION",
+            f"Unknown action '{action}'. Available: {', '.join(sorted(HANDLERS))}.",
+        )
+
+    # Central permission enforcement by operation category!
+    category = get_action_category(action, params)
+    if _is_read_only_mode() and category != "read":
+        return _error(
+            "READ_ONLY_MODE",
+            (
+                f"Action '{action}' (category '{category}') is blocked because Read-Only Mode "
+                "is enabled in View3D > Sidebar (N) > Antigravity."
+            ),
+            {"action": action, "category": category},
+        )
+
+    if category == "execute_code" and not _allow_python_execution():
+        return _error(
+            "PYTHON_EXECUTION_DISABLED",
+            (
+                "Python execution is currently disabled in Blender "
+                "(enable 'Allow Python Execution' in View3D > Sidebar (N) > Antigravity)."
+            ),
+            {"action": action, "category": category},
+        )
+
     return handler(params)

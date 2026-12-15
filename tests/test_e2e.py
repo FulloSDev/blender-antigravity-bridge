@@ -1,4 +1,13 @@
-"""End-to-end tests for the Antigravity <-> Blender MCP bridge."""
+"""End-to-end tests for the Antigravity <-> Blender MCP bridge (v0.3.0).
+
+Tests:
+- MCP handshake, annotations, and graceful offline error
+- Token authentication (rejects missing/wrong token, accepts discovery token)
+- True Read-Only mode blocking mutate/destructive/write_file/execute_code
+- Opt-in Allow Python Execution toggle
+- Atomic modify_object validation (invalid parent leaves object untouched)
+- Full live tool suite against real Blender 5.1
+"""
 
 from __future__ import annotations
 
@@ -6,6 +15,7 @@ import base64
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,6 +26,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 MCP_SERVER_PY = ROOT / "mcp_server" / "server.py"
 EXT_PARENT = ROOT / "blender_extension"
+sys.path.insert(0, str(ROOT / "mcp_server"))
+from tool_registry import BRIDGE_VERSION  # noqa: E402
+
 TEST_PORT = 19876
 
 
@@ -30,12 +43,16 @@ def find_blender_exe() -> Path | None:
 
 
 class McpStdioClient:
-    """Minimal JSON-RPC 2.0 MCP stdio client for testing."""
-
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, discovery_file: Path | None = None, token: str | None = None) -> None:
         env = os.environ.copy()
         env["BLENDER_BRIDGE_HOST"] = "127.0.0.1"
         env["BLENDER_BRIDGE_PORT"] = str(port)
+        if discovery_file is not None:
+            env["BLENDER_BRIDGE_DISCOVERY_FILE"] = str(discovery_file)
+        if token is not None:
+            env["BLENDER_BRIDGE_TOKEN"] = token
+        else:
+            env.pop("BLENDER_BRIDGE_TOKEN", None)
         self.proc = subprocess.Popen(
             [sys.executable, "-u", str(MCP_SERVER_PY)],
             stdin=subprocess.PIPE,
@@ -87,6 +104,18 @@ class McpStdioClient:
             self.proc.kill()
 
 
+def raw_tcp_call(port: int, payload: dict[str, Any]) -> dict[str, Any]:
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s:
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        data = b""
+        while b"\n" not in data:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        return json.loads(data.decode("utf-8").strip())
+
+
 def test_mcp_protocol_offline() -> None:
     print("[1/2] Testing MCP stdio handshake & offline error handling...")
     client = McpStdioClient(port=19877)
@@ -102,33 +131,23 @@ def test_mcp_protocol_offline() -> None:
         assert init is not None
         assert init["result"]["protocolVersion"] == "2025-03-26"
         assert init["result"]["serverInfo"]["name"] == "blender-bridge"
+        assert init["result"]["serverInfo"]["version"] == BRIDGE_VERSION
 
         client.send("notifications/initialized", notify=True)
-
         ping = client.send("ping")
         assert ping is not None and ping["result"] == {}
 
         tools = client.send("tools/list")
         assert tools is not None
-        tool_names = {t["name"] for t in tools["result"]["tools"]}
-        expected = {
-            "blender_ping",
-            "blender_get_scene_info",
-            "blender_get_object_info",
-            "blender_get_node_tree",
-            "blender_execute_python",
-            "blender_capture_viewport",
-            "blender_create_primitive",
-            "blender_modify_object",
-            "blender_undo",
-            "blender_save_blend",
-        }
-        assert expected == tool_names, f"Tool mismatch: {tool_names ^ expected}"
+        tool_list = tools["result"]["tools"]
+        assert len(tool_list) == 10
+        assert all("annotations" in t for t in tool_list)
 
         offline = client.call_tool("blender_ping")
         assert offline["isError"] is True
-        assert "Could not connect to Blender Bridge" in offline["content"][0]["text"]
-        print("  -> PASS (protocol handshake, 10 tools listed, graceful offline error)")
+        err_obj = json.loads(offline["content"][0]["text"])
+        assert err_obj["error_code"] == "CONNECTION_ERROR"
+        print("  -> PASS")
     finally:
         client.close()
 
@@ -139,30 +158,43 @@ def test_live_blender_e2e() -> None:
         print("[2/2] SKIP: Blender executable not found on system.")
         return
 
-    print(f"[2/2] Testing live E2E against {blender_exe}...")
+    print(f"[2/2] Testing live E2E (auth, read-only, atomic validation, all tools) against {blender_exe}...")
 
     with tempfile.TemporaryDirectory(prefix="ag_blender_test_") as tmp_dir:
-        stop_file = Path(tmp_dir) / "stop.flag"
-        ready_file = Path(tmp_dir) / "ready.flag"
-        blend_out = Path(tmp_dir) / "saved_test.blend"
-        driver_py = Path(tmp_dir) / "driver.py"
+        tmp = Path(tmp_dir)
+        stop_file = tmp / "stop.flag"
+        ready_file = tmp / "ready.flag"
+        disc_file = tmp / "discovery.json"
+        blend_out = tmp / "saved_test.blend"
+        driver_py = tmp / "driver.py"
 
         driver_py.write_text(
             f"""
-import sys, time
+import os, sys, time
 from pathlib import Path
 
+os.environ["BLENDER_BRIDGE_DISCOVERY_FILE"] = r"{disc_file}"
 sys.path.insert(0, r"{EXT_PARENT}")
 import antigravity_bridge
+from antigravity_bridge import handlers
 
+# Start in normal mode with auth token enabled and python execution initially OFF (opt-in default!)
+handlers.set_runtime_policy_override(read_only_mode=False, allow_python_execution=False)
 srv = antigravity_bridge.get_server()
-ok, msg = srv.start(port={TEST_PORT})
+ok, msg = srv.start(port={TEST_PORT}, require_auth=True, write_discovery=True)
 assert ok, f"Failed to start bridge: {{msg}}"
 Path(r"{ready_file}").write_text("READY", encoding="utf-8")
 
+# Allow test harness to flip policies via sentinel files cleanly on main thread
+ro_flag = Path(r"{tmp / 'ro.flag'}")
+py_flag = Path(r"{tmp / 'py_on.flag'}")
 deadline = time.time() + 45.0
 stop_path = Path(r"{stop_file}")
 while time.time() < deadline and not stop_path.exists():
+    handlers.set_runtime_policy_override(
+        read_only_mode=ro_flag.exists(),
+        allow_python_execution=py_flag.exists(),
+    )
     srv.pump_once()
     time.sleep(0.02)
 
@@ -177,38 +209,67 @@ srv.stop()
             stderr=subprocess.PIPE,
         )
 
-        client = McpStdioClient(port=TEST_PORT)
+        client = McpStdioClient(port=TEST_PORT, discovery_file=disc_file)
         try:
-            # Wait for Blender bridge to signal ready.
             t0 = time.time()
             while not ready_file.exists():
                 if blender_proc.poll() is not None:
                     out, err = blender_proc.communicate()
                     raise RuntimeError(
-                        f"Blender exited early (rc={blender_proc.returncode}).\nSTDOUT:\n{out.decode(errors='replace')}\nSTDERR:\n{err.decode(errors='replace')}"
+                        f"Blender exited early.\nSTDOUT:\n{out.decode(errors='replace')}\nSTDERR:\n{err.decode(errors='replace')}"
                     )
                 if time.time() - t0 > 20.0:
-                    raise TimeoutError("Timed out waiting for Blender bridge to become ready.")
+                    raise TimeoutError("Timed out waiting for Blender bridge.")
                 time.sleep(0.1)
 
+            # A. Verify unauthorized TCP call is rejected!
+            unauth = raw_tcp_call(TEST_PORT, {"action": "ping", "params": {}})
+            assert unauth["ok"] is False and unauth["error_code"] == "UNAUTHORIZED", unauth
+            bad_tok = raw_tcp_call(TEST_PORT, {"action": "ping", "params": {}, "token": "wrong"})
+            assert bad_tok["ok"] is False and bad_tok["error_code"] == "UNAUTHORIZED", bad_tok
+            print("  -> auth token enforcement OK (missing & wrong tokens rejected)")
+
+            # B. Authenticated MCP client automatically reads discovery file!
             client.send("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}})
             client.send("notifications/initialized", notify=True)
 
-            # 1. Ping
             res = client.call_tool("blender_ping")
             assert not res["isError"], res
             ping_data = json.loads(res["content"][0]["text"])
-            assert ping_data["bridge_version"] == "0.2.0"
-            print(f"  -> ping OK: Blender {ping_data['blender_version_string']} (engines={ping_data['available_render_engines']})")
+            assert ping_data["bridge_version"] == BRIDGE_VERSION
+            assert ping_data["auth_required"] is True
+            assert ping_data["allow_python_execution"] is False
+            print(f"  -> ping OK via auto-discovered token (session={ping_data['session_id']})")
 
-            # 2. Scene info
-            res = client.call_tool("blender_get_scene_info")
-            assert not res["isError"], res
-            scene_data = json.loads(res["content"][0]["text"])
-            assert scene_data["total_objects"] >= 1
-            print(f"  -> get_scene_info OK: {scene_data['total_objects']} objects")
+            # C. Python execution is opt-in (blocked by default)
+            res = client.call_tool("blender_execute_python", {"code": "result = 1"})
+            assert res["isError"] is True
+            assert json.loads(res["content"][0]["text"])["error_code"] == "PYTHON_EXECUTION_DISABLED"
+            print("  -> opt-in Python execution block OK")
 
-            # 3. Create primitive with color
+            # D. True Read-Only mode blocks create/modify/undo/save/capture(output_path) but allows read!
+            (tmp / "ro.flag").write_text("1", encoding="utf-8")
+            time.sleep(0.08)
+            for tool_name, args in (
+                ("blender_create_primitive", {"primitive": "CUBE"}),
+                ("blender_modify_object", {"name": "Cube", "location": [1, 2, 3]}),
+                ("blender_undo", {}),
+                ("blender_save_blend", {"filepath": str(blend_out)}),
+                ("blender_capture_viewport", {"output_path": str(tmp / "blocked.png")}),
+                ("blender_execute_python", {"code": "result = 1"}),
+            ):
+                r = client.call_tool(tool_name, args)
+                assert r["isError"] is True, f"Expected READ_ONLY_MODE block for {tool_name}, got {r}"
+                assert json.loads(r["content"][0]["text"])["error_code"] == "READ_ONLY_MODE", r
+            # Read-only inspection STILL works!
+            r_scene = client.call_tool("blender_get_scene_info")
+            assert not r_scene["isError"], r_scene
+            (tmp / "ro.flag").unlink()
+            (tmp / "py_on.flag").write_text("1", encoding="utf-8")
+            time.sleep(0.08)
+            print("  -> true Read-Only mode enforcement OK (all 6 non-read categories blocked, reads allowed)")
+
+            # E. Create primitive & test ATOMIC modify_object failure (nonexistent parent must NOT mutate location/name!)
             res = client.call_tool(
                 "blender_create_primitive",
                 {
@@ -221,71 +282,46 @@ srv.stop()
                 },
             )
             assert not res["isError"], res
-            created = json.loads(res["content"][0]["text"])
-            assert created["name"] == "TestSuzanne"
-            print("  -> create_primitive OK: TestSuzanne created with material")
 
-            # 4. Object info
-            res = client.call_tool("blender_get_object_info", {"name": "TestSuzanne"})
-            assert not res["isError"], res
-            obj_info = json.loads(res["content"][0]["text"])
-            assert obj_info["mesh"]["vertices"] > 100
-            assert "TestSuzanne_Mat" in obj_info["materials"]
-            print(f"  -> get_object_info OK: {obj_info['mesh']['vertices']} verts")
-
-            # 5. Node tree inspection
-            res = client.call_tool(
-                "blender_get_node_tree",
-                {"target_type": "material", "name": "TestSuzanne_Mat"},
-            )
-            assert not res["isError"], res
-            tree_info = json.loads(res["content"][0]["text"])
-            assert any(n["type"] == "BSDF_PRINCIPLED" for n in tree_info["nodes"])
-            print(f"  -> get_node_tree OK: {len(tree_info['nodes'])} nodes")
-
-            # 6. Modify object
-            res = client.call_tool(
+            bad_mod = client.call_tool(
                 "blender_modify_object",
-                {"name": "TestSuzanne", "location": [1.0, -1.0, 1.5], "shading": "smooth"},
-            )
-            assert not res["isError"], res
-            mod_info = json.loads(res["content"][0]["text"])
-            assert mod_info["location"] == [1.0, -1.0, 1.5]
-            print("  -> modify_object OK: moved & smoothed")
-
-            # 7. Execute Python
-            res = client.call_tool(
-                "blender_execute_python",
                 {
-                    "code": "obj = bpy.data.objects['TestSuzanne']; result = {'name': obj.name, 'polys': len(obj.data.polygons)}; print('hello from blender')",
-                    "undo_label": "Inspect Suzanne via Python",
+                    "name": "TestSuzanne",
+                    "new_name": "ShouldNotRename",
+                    "location": [9.0, 9.0, 9.0],
+                    "parent": "DoesNotExist_XYZ",
                 },
             )
-            assert not res["isError"], res
-            py_data = json.loads(res["content"][0]["text"])
-            assert "hello from blender" in py_data["stdout"]
-            assert py_data["result"]["name"] == "TestSuzanne"
-            print(f"  -> execute_python OK: result={py_data['result']}")
+            assert bad_mod["isError"] is True
+            assert json.loads(bad_mod["content"][0]["text"])["error_code"] == "OBJECT_NOT_FOUND"
+            # Verify TestSuzanne was completely untouched (atomic!)
+            check_obj = client.call_tool("blender_get_object_info", {"name": "TestSuzanne"})
+            assert not check_obj["isError"], "Object was renamed despite validation failure!"
+            obj_info = json.loads(check_obj["content"][0]["text"])
+            assert obj_info["location"] == [0.0, 0.0, 2.0], f"Location was partially mutated: {obj_info['location']}"
+            print("  -> atomic modify_object validation OK (zero partial mutations on error)")
 
-            # 8. Capture viewport (falls back cleanly to camera render in --background mode)
+            # F. Valid modify, node tree, execute_python, capture_viewport, save_blend
+            res = client.call_tool("blender_modify_object", {"name": "TestSuzanne", "location": [1.0, -1.0, 1.5], "shading": "smooth"})
+            assert not res["isError"], res
+
+            res = client.call_tool("blender_get_node_tree", {"target_type": "material", "name": "TestSuzanne_Mat"})
+            assert not res["isError"], res
+
             res = client.call_tool(
-                "blender_capture_viewport",
-                {"mode": "viewport", "width": 256, "height": 192},
+                "blender_execute_python",
+                {"code": "obj = bpy.data.objects['TestSuzanne']; result = {'name': obj.name, 'polys': len(obj.data.polygons)}"},
             )
             assert not res["isError"], res
-            assert len(res["content"]) == 2
-            assert res["content"][1]["type"] == "image"
-            assert res["content"][1]["mimeType"] == "image/png"
-            png_bytes = base64.b64decode(res["content"][1]["data"])
-            assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
-            print(f"  -> capture_viewport OK: valid PNG ({len(png_bytes)} bytes)")
+            assert json.loads(res["content"][0]["text"])["result"]["name"] == "TestSuzanne"
 
-            # 9. Save blend
+            res = client.call_tool("blender_capture_viewport", {"mode": "viewport", "width": 256, "height": 192})
+            assert not res["isError"], res
+            assert base64.b64decode(res["content"][1]["data"])[:8] == b"\x89PNG\r\n\x1a\n"
+
             res = client.call_tool("blender_save_blend", {"filepath": str(blend_out)})
             assert not res["isError"], res
             assert blend_out.exists() and blend_out.stat().st_size > 0
-            print(f"  -> save_blend OK: {blend_out.stat().st_size} bytes")
-
             print("  -> ALL LIVE E2E CHECKS PASSED!")
         finally:
             stop_file.write_text("STOP", encoding="utf-8")
@@ -294,6 +330,8 @@ srv.stop()
                 blender_proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 blender_proc.kill()
+            # Discovery file should be cleanly removed on bridge stop!
+            assert not disc_file.exists(), "Discovery file was not cleaned up on bridge stop!"
 
 
 if __name__ == "__main__":

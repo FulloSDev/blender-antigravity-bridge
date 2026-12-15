@@ -23,7 +23,12 @@ def get_server() -> BlenderBridgeServer:
 def get_local_ai() -> LocalAIAgent:
     global _LOCAL_AI
     if _LOCAL_AI is None:
-        _LOCAL_AI = LocalAIAgent(get_server().execute_on_main_thread)
+        srv = get_server()
+        _LOCAL_AI = LocalAIAgent(
+            srv.execute_on_main_thread,
+            redraw_callback=srv.request_redraw,
+            cancel_queued_callback=srv.cancel_queued,
+        )
     return _LOCAL_AI
 
 
@@ -49,7 +54,7 @@ def _on_preset_update(self: "AntigravityBridgePreferences", _context: bpy.types.
 class AntigravityBridgePreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
-    # MCP Bridge settings
+    # MCP Bridge & Security settings
     port: IntProperty(
         name="Port",
         description="Localhost TCP port for Antigravity / MCP server",
@@ -64,10 +69,31 @@ class AntigravityBridgePreferences(bpy.types.AddonPreferences):
         default=False,
     )
 
+    require_auth_token: BoolProperty(
+        name="Require Auth Token",
+        description=(
+            "Generate a per-session random authentication token (stored in a user-only discovery file "
+            "read automatically by the MCP server) so unrelated local processes cannot send commands"
+        ),
+        default=True,
+    )
+
+    read_only_mode: BoolProperty(
+        name="Read-Only Mode",
+        description=(
+            "Block ALL scene mutations, deletions, undo, file writes, and Python execution — "
+            "allowing only non-destructive inspection"
+        ),
+        default=False,
+    )
+
     allow_python_execution: BoolProperty(
         name="Allow Python Execution",
-        description="Allow AI (MCP or Local AI) to run Python (bpy) scripts inside Blender (turn off for read-only inspection)",
-        default=True,
+        description=(
+            "Explicitly allow AI (MCP or Local AI) to execute arbitrary Python (bpy/bmesh) scripts. "
+            "Off by default for safety; turn on when you want procedural scripting"
+        ),
+        default=False,
     )
 
     auto_undo_push: BoolProperty(
@@ -133,7 +159,11 @@ class AntigravityBridgePreferences(bpy.types.AddonPreferences):
         layout = self.layout
         layout.prop(self, "port")
         layout.prop(self, "auto_start")
-        layout.prop(self, "allow_python_execution")
+        layout.prop(self, "require_auth_token")
+        layout.prop(self, "read_only_mode")
+        py_row = layout.row()
+        py_row.enabled = not self.read_only_mode
+        py_row.prop(self, "allow_python_execution")
         layout.prop(self, "auto_undo_push")
 
         box = layout.box()
@@ -153,11 +183,18 @@ class AntigravityBridgePreferences(bpy.types.AddonPreferences):
         ai_box.prop(self, "local_ai_include_scene")
         ai_box.prop(self, "local_ai_auto_run_code")
 
+        links_box = layout.box()
+        links_row = links_box.row(align=True)
+        op_gh = links_row.operator("wm.url_open", text="GitHub & Issues", icon="URL")
+        op_gh.url = "https://github.com/FulloSDev/blender-antigravity-bridge"
+        op_gum = links_row.operator("wm.url_open", text="Support FoS (Gumroad)", icon="FUND")
+        op_gum.url = "https://fos3d.gumroad.com/"
+
 
 def _delayed_auto_start() -> None:
     prefs = get_prefs()
     if prefs is not None and prefs.auto_start:
-        get_server().start(port=prefs.port)
+        get_server().start(port=prefs.port, require_auth=prefs.require_auth_token)
     return None
 
 
